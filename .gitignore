@@ -1,0 +1,17 @@
+# Local credentials, data and runtime state
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+*.log
+*.sqlite*
+*.bak
+*.mdf
+*.ldf
+/dataset/
+/web-app/storage/app/private/*
+!/web-app/storage/app/private/.gitignore

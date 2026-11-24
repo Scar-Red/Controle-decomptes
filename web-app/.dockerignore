@@ -1,0 +1,16 @@
+.agents/
+.git/
+.github/
+.env
+.env.*
+vendor/
+node_modules/
+public/build/
+public/hot
+public/storage
+public/fonts-manifest.dev.json
+bootstrap/cache/*.php
+storage/**
+database/*.sqlite*
+tests/
+.phpunit.cache/

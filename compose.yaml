@@ -1,0 +1,108 @@
+name: controle-decomptes
+
+x-laravel-environment: &laravel-environment
+  APP_NAME: Contrôle des décomptes
+  APP_ENV: local
+  APP_KEY: ${CONTROLE_APP_KEY:?Définir CONTROLE_APP_KEY dans .env}
+  APP_DEBUG: "false"
+  APP_URL: http://localhost:${CONTROLE_WEB_PORT:-8000}
+  APP_LOCALE: fr
+  APP_FALLBACK_LOCALE: fr
+  DB_CONNECTION: sqlsrv
+  DB_HOST: sqlserver
+  DB_PORT: "1433"
+  DB_DATABASE: controle_decomptes
+  DB_USERNAME: controle_app
+  DB_PASSWORD: ${CONTROLE_DB_PASSWORD:?Définir CONTROLE_DB_PASSWORD dans .env}
+  DB_ENCRYPT: "yes"
+  DB_TRUST_SERVER_CERTIFICATE: "true"
+  SESSION_DRIVER: database
+  SESSION_ENCRYPT: "true"
+  CACHE_STORE: database
+  QUEUE_CONNECTION: database
+  DB_QUEUE_RETRY_AFTER: "360"
+  AI_SERVICE_URL: http://ai:8001
+  AI_SERVICE_TIMEOUT: "240"
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Définir MSSQL_SA_PASSWORD dans .env}
+    ports:
+      - 127.0.0.1:${CONTROLE_SQL_PORT:-1433}:1433
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q 'SET NOCOUNT ON; SELECT 1' -b >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      start_period: 25s
+      retries: 25
+
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Définir MSSQL_SA_PASSWORD dans .env}
+      CONTROLE_DB_PASSWORD: ${CONTROLE_DB_PASSWORD:?Définir CONTROLE_DB_PASSWORD dans .env}
+    volumes:
+      - ./database/init-sqlserver.sh:/opt/controle/init-sqlserver.sh:ro
+    entrypoint: ["/bin/bash", "/opt/controle/init-sqlserver.sh"]
+
+  ai:
+    build: ./ai-service
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  migrate:
+    image: controle-decomptes-web:local
+    pull_policy: never
+    environment: *laravel-environment
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+    command: ["php", "artisan", "migrate", "--force"]
+
+  web:
+    image: controle-decomptes-web:local
+    build: ./web-app
+    environment: *laravel-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      ai:
+        condition: service_healthy
+    volumes:
+      - dossier-files:/app/storage/app/private
+    ports:
+      - 127.0.0.1:${CONTROLE_WEB_PORT:-8000}:8000
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    image: controle-decomptes-web:local
+    pull_policy: never
+    environment: *laravel-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      ai:
+        condition: service_healthy
+    volumes:
+      - dossier-files:/app/storage/app/private
+    command: ["php", "artisan", "queue:work", "--tries=1", "--timeout=330"]
+
+volumes:
+  sqlserver-data:
+  dossier-files:
