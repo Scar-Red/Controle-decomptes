@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Compte · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set value = values or {} %}
+{% set submitted_route = request.url.path %}
+<header class="page-heading">
+    <h1>Compte</h1>
+</header>
+
+<div class="duo">
+    <section class="panel" aria-labelledby="account-profile">
+        <header class="panel-head"><h2 id="account-profile">Profil</h2></header>
+        <form action="/settings/profile" method="post" class="panel-body stack">
+            {{ ui.token(csrf_token) }}
+            {{ ui.input('name', 'Nom complet', validation, {'name': value.get('name', user.name)}, required=true, maxlength=255, autocomplete='name') }}
+            {{ ui.input('email', 'Adresse e-mail', validation, {'email': value.get('email', user.email)}, 'email', true, 255, 'email') }}
+            <button type="submit" class="button">Enregistrer le profil</button>
+        </form>
+    </section>
+
+    <section class="panel" aria-labelledby="account-security">
+        <header class="panel-head"><h2 id="account-security">Mot de passe</h2></header>
+        <form action="/settings/password" method="post" class="panel-body stack">
+            {{ ui.token(csrf_token) }}
+            {{ ui.input('current_password', 'Mot de passe actuel', validation if submitted_route == '/settings/password' else {}, {}, 'password', true, autocomplete='current-password', dom_id='profile-current-password') }}
+            {{ ui.input('password', 'Nouveau mot de passe', validation, {}, 'password', true, autocomplete='new-password') }}
+            {{ ui.input('password_confirmation', 'Confirmer le nouveau mot de passe', validation, {}, 'password', true, autocomplete='new-password') }}
+            <button type="submit" class="button">Modifier le mot de passe</button>
+        </form>
+    </section>
+</div>
+
+<section class="panel" aria-labelledby="appearance-title">
+    <header class="panel-head"><h2 id="appearance-title">Apparence</h2></header>
+    <form action="/settings/appearance" method="post" class="panel-body filter-bar">
+        {{ ui.token(csrf_token) }}
+        <div class="field">
+            <label for="theme">Thème</label>
+            <select id="theme" name="theme" class="input" {{ ui.field_state(validation, 'theme') }}>
+                {% for code, label in [('system','Système'), ('light','Clair'), ('dark','Sombre')] %}
+                <option value="{{ code }}" {% if theme == code %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            {{ ui.field_error(validation, 'theme') }}
+        </div>
+        <button class="button secondary" type="submit">Enregistrer l’apparence</button>
+    </form>
+</section>
+
+<section class="panel" aria-labelledby="mfa-title">
+    <header class="panel-head">
+        <h2 id="mfa-title">Authentification à deux facteurs</h2>
+        {% if mfa_enabled %}<span class="badge" data-tone="success">Activée</span>{% endif %}
+    </header>
+    <div class="panel-body stack">
+        {% if mfa_setup %}
+        {% set setup_key = mfa_setup if mfa_setup is string else (mfa_setup.secret|default(mfa_setup.key)) %}
+        <p>Ajoutez cette clé dans votre application d’authentification, puis saisissez le code qu’elle génère.</p>
+        <p class="mono"><strong>{{ setup_key }}</strong></p>
+        <form action="/settings/mfa/confirmer" method="post" class="stack">
+            {{ ui.token(csrf_token) }}
+            {{ ui.input('code', 'Code à 6 chiffres', validation, {}, required=true, maxlength=6, autocomplete='one-time-code', mode='numeric') }}
+            <button type="submit" class="button">Confirmer l’activation</button>
+        </form>
+        {% elif not mfa_enabled %}
+        <p class="summary">Utilisez un code supplémentaire à chaque connexion.</p>
+        <form action="/settings/mfa/configurer" method="post">
+            {{ ui.token(csrf_token) }}
+            <button type="submit" class="button">Configurer la double authentification</button>
+        </form>
+        {% endif %}
+        {% if recovery_codes %}
+        <div class="alert stack" data-tone="info" role="status">
+            <p><strong>Codes de récupération</strong></p>
+            <p>Conservez ces codes en lieu sûr. Chaque code est utilisable une seule fois.</p>
+            <ul class="list-clean mono">
+                {% for code in recovery_codes %}<li>{{ code }}</li>{% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        {% if mfa_enabled %}
+        <details {% if validation and submitted_route == '/settings/mfa/secours' %}open{% endif %}>
+            <summary>Générer de nouveaux codes de récupération</summary>
+            <form action="/settings/mfa/secours" method="post" class="details-body stack">
+                {{ ui.token(csrf_token) }}
+                <p class="note">Les nouveaux codes remplaceront les codes précédents.</p>
+                {{ ui.input('current_password', 'Mot de passe actuel', validation if submitted_route == '/settings/mfa/secours' else {}, {}, 'password', true, autocomplete='current-password', dom_id='mfa-codes-password') }}
+                <button type="submit" class="button secondary">Générer les codes</button>
+            </form>
+        </details>
+        <details {% if validation and submitted_route == '/settings/mfa/desactiver' %}open{% endif %}>
+            <summary>Désactiver la double authentification</summary>
+            <form action="/settings/mfa/desactiver" method="post" class="details-body stack">
+                {{ ui.token(csrf_token) }}
+                {{ ui.input('current_password', 'Mot de passe actuel', validation if submitted_route == '/settings/mfa/desactiver' else {}, {}, 'password', true, autocomplete='current-password', dom_id='mfa-disable-password') }}
+                <button type="submit" class="button secondary">Désactiver</button>
+            </form>
+        </details>
+        {% endif %}
+    </div>
+</section>
+
+<section class="panel" aria-labelledby="account-delete">
+    <details class="panel-body" {% if validation and submitted_route == '/settings/profile/supprimer' %}open{% endif %}>
+        <summary id="account-delete">Supprimer mon compte</summary>
+        <form action="/settings/profile/supprimer" method="post" class="details-body stack">
+            {{ ui.token(csrf_token) }}
+            <p class="alert" data-tone="danger">La suppression du compte est définitive. Confirmez-la avec votre mot de passe.</p>
+            {{ ui.input('current_password', 'Mot de passe actuel', validation if submitted_route == '/settings/profile/supprimer' else {}, {}, 'password', true, autocomplete='current-password', dom_id='account-delete-password') }}
+            {{ ui.field_error(validation, 'account') }}
+            <button class="button danger" type="submit">Confirmer la suppression</button>
+        </form>
+    </details>
+</section>
+{% endblock %}

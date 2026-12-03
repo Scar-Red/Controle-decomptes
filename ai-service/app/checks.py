@@ -2,7 +2,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal, localcontext
 from unicodedata import normalize
 
-from .schemas import Anomaly, CheckRequest, CheckResult, HistoryLine, Rule, Severity
+from .schemas import Anomaly, CheckRequest, CheckResult, Line, Rule, Severity, StatementTotal
 
 
 CRITICAL_FIELDS = (
@@ -25,12 +25,14 @@ def check(request: CheckRequest) -> CheckResult:
     if "" in references or len(references) != len(request.contract):
         raise ValueError("Le bordereau contient un code vide ou dupliqué.")
 
-    history: defaultdict[str, list[HistoryLine]] = defaultdict(list)
-    for item in request.history:
-        code = normalize_code(item.code)
-        if not code:
-            raise ValueError("L’historique contient un code vide.")
-        history[code].append(item)
+    previous = request.previous_statement
+    previous_totals: defaultdict[str, list[Decimal | None]] = defaultdict(list)
+    if previous:
+        for item in previous.lines:
+            code = normalize_code(item.code)
+            if not code:
+                raise ValueError("Le décompte précédent contient un code vide.")
+            previous_totals[code].append(item.cumulative_quantity)
 
     counts = Counter(normalize_code(line.code) for line in request.lines)
     anomalies: list[Anomaly] = []
@@ -72,21 +74,33 @@ def check(request: CheckRequest) -> CheckResult:
                 )
 
             if code and line.previous_quantity is not None:
-                entries = history.get(code, [])
-                expected_previous = sum((item.quantity for item in entries), Decimal(0))
+                totals = previous_totals.get(code, [])
+                expected_previous = Decimal(0)
+                if totals:
+                    expected_previous = totals[0] if len(totals) == 1 else None
                 if line.previous_quantity != expected_previous:
-                    compare(
-                        anomalies, line.code, "RM-04", "ALERTE", line.previous_quantity,
-                        expected_previous, "La quantité précédente diffère de la somme historique.",
-                        {
-                            **evidence,
-                            "difference": decimal_text(line.previous_quantity - expected_previous),
-                            "history": [
-                                {"source": item.source, "quantity": decimal_text(item.quantity)}
-                                for item in entries
-                            ],
-                        },
-                    )
+                    previous_evidence = None
+                    if previous:
+                        previous_evidence = {
+                            "source": previous.source,
+                            "code_present": bool(totals),
+                            "cumulative_quantity": (
+                                decimal_text(expected_previous) if totals and expected_previous is not None else None
+                            ),
+                        }
+                    message = "La quantité précédente diffère du cumul attendu."
+                    difference = None
+                    if expected_previous is None:
+                        message = "Le cumul de ce code dans le décompte précédent est absent ou ambigu."
+                    else:
+                        difference = decimal_text(line.previous_quantity - expected_previous)
+                    anomalies.append(Anomaly(
+                        code=line.code, rule="RM-04", severity="ALERTE",
+                        observed=decimal_text(line.previous_quantity),
+                        expected=decimal_text(expected_previous) if expected_previous is not None else None,
+                        message=message,
+                        evidence={**evidence, "previous_statement": previous_evidence, "difference": difference},
+                    ))
 
             if line.previous_quantity is not None and line.month_quantity is not None:
                 compare(
@@ -104,9 +118,47 @@ def check(request: CheckRequest) -> CheckResult:
                     evidence,
                 )
 
+        if request.totals is not None:
+            check_totals(anomalies, request.lines, request.totals)
+
     present = {anomaly.severity for anomaly in anomalies}
     status = next((severity for severity in STATUS_ORDER if severity in present), "CONFORME")
     return CheckResult(anomalies=anomalies, status=status)
+
+
+def check_totals(anomalies: list[Anomaly], lines: list[Line], totals: list[StatementTotal]) -> None:
+    declarations: defaultdict[int | None, list[Decimal | None]] = defaultdict(list)
+    for total in totals:
+        declarations[total.page].append(total.amount_ht)
+    by_page: defaultdict[int | None, list[Line]] = defaultdict(list)
+    for line in lines:
+        by_page[line.page].append(line)
+    if None in by_page or not by_page.keys() <= declarations.keys():
+        declarations.setdefault(None, [])
+
+    for page, amounts in declarations.items():
+        scope = "du décompte" if page is None else f"de la page {page}"
+        evidence = {"page": page} if page is not None else {}
+        if len(amounts) != 1 or amounts[0] is None:
+            anomalies.append(Anomaly(
+                rule="RM-08", severity="REVUE", evidence=evidence,
+                message=f"Confirmez le total HT {scope} figurant sur l’original.",
+            ))
+            continue
+        relevant = lines if page is None else by_page[page]
+        if not relevant or (page is not None and by_page.get(None)):
+            anomalies.append(Anomaly(
+                rule="RM-08", severity="REVUE", evidence=evidence,
+                message=f"Confirmez l’affectation des lignes aux pages pour vérifier le total HT {scope}.",
+            ))
+            continue
+        if any(line.amount is None for line in relevant):
+            continue
+        expected = sum((line.amount for line in relevant if line.amount is not None), Decimal(0))
+        compare(
+            anomalies, None, "RM-08", "ECART", amounts[0], expected,
+            f"Le total HT {scope} diffère de la somme des montants HT des lignes.", evidence,
+        )
 
 
 def compare(

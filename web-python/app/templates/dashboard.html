@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Tableau de bord · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set value = values or {} %}
+{% set chosen = value.get('marche_id', selected_market.id|default(selected_market))|string %}
+<header class="page-heading">
+    <h1>Tableau de bord</h1>
+    {% if can_create_market %}<a class="button" href="/marches/creer">Nouveau marché</a>{% endif %}
+</header>
+
+{% if counts is defined and counts %}
+<div class="metric-grid" aria-label="Indicateurs">
+    {% for label, key in [('Versions déposées','all'), ('À traiter','pending'), ('Validés','validated')] %}
+    <section class="panel metric"><small>{{ label }}</small><strong class="count number">{{ counts[key] }}</strong></section>
+    {% endfor %}
+</div>
+{% endif %}
+
+<div class="{% if can_deposit %}duo dashboard{% else %}stack{% endif %}">
+    <section class="panel" aria-labelledby="recent-title">
+        <header class="panel-head">
+            <h2 id="recent-title">Décomptes récents</h2>
+        </header>
+        {{ ui.statement_table(statements) }}
+    </section>
+
+    {% if can_deposit %}
+    <section class="panel deposit-panel" id="depot" aria-labelledby="depot-title">
+        <header class="panel-head"><h2 id="depot-title">Nouveau traitement</h2></header>
+        {% if markets %}
+        <form action="/decomptes/traiter" method="post" enctype="multipart/form-data" class="panel-body stack">
+            {{ ui.token(csrf_token) }}
+            <div class="field">
+                <label for="marche_id">Marché</label>
+                <select name="marche_id" id="marche_id" class="input" required {{ ui.field_state(validation, 'marche_id') }}>
+                    <option value="" {% if not chosen or chosen == 'None' %}selected{% endif %} disabled>Sélectionner un marché</option>
+                    {% for market in markets %}
+                    <option value="{{ market.id }}" {% if market.id|string == chosen %}selected{% endif %}>{{ market.reference }} · {{ market.name }}</option>
+                    {% endfor %}
+                </select>
+                {{ ui.field_error(validation, 'marche_id') }}
+            </div>
+            <p class="note">De 1 à 5 décomptes. {{ document_formats }} · 20 Mio par fichier et 100 Mio par lot, factures comprises.</p>
+            {{ ui.field_error(validation, 'documents') }}
+            {% for number in range(1, 6) %}
+                {% set number_text = number|string %}
+                {% set statement_field = 'decompte_' ~ number_text %}
+                {% set period_field = 'period_' ~ number_text %}
+                {% set invoice_field = 'invoice_' ~ number_text %}
+                <details class="attachment" {% if loop.first or value.get(period_field) or validation.get(statement_field) or validation.get(period_field) or validation.get(invoice_field) %}open{% endif %}>
+                    <summary>Décompte {{ number }}{% if not loop.first %} <small class="muted">(facultatif)</small>{% endif %}</summary>
+                    <div class="stack">
+                        {{ ui.input(statement_field, 'Fichier du décompte', validation, value, 'file', loop.first, accept=document_accept) }}
+                        {{ ui.input(period_field, 'Période', validation, value, 'month', loop.first) }}
+                        {{ ui.input(invoice_field, 'Facture (peut être ajoutée après le dépôt)', validation, value, 'file', accept=document_accept) }}
+                    </div>
+                </details>
+            {% endfor %}
+            <button class="button" type="submit">Commencer le traitement</button>
+        </form>
+        {% else %}
+        <p class="empty">Aucun marché ne vous est affecté.</p>
+        {% endif %}
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

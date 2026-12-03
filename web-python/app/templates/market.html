@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}{{ market.reference }} · Contrôle des décomptes{% endblock %}
+{% block content %}
+<header class="page-heading">
+    <div><p class="mono muted">{{ market.reference }}</p><h1 class="wrap">{{ market.name }}</h1></div>
+    <div class="actions">
+        <a class="button secondary" href="/decomptes?marche_id={{ market.id }}">Décomptes du marché</a>
+        {% if can_deposit|default(false) %}
+        <a class="button" href="/dashboard?marche_id={{ market.id }}#depot">Traiter des décomptes</a>
+        {% endif %}
+    </div>
+</header>
+
+{% if market.client or market.prestataire or (market.amount_ht is defined and market.amount_ht is not none) or market.starts_on or market.due_on %}
+<section class="panel" aria-labelledby="market-details">
+    <header class="panel-head"><h2 id="market-details">Informations contractuelles</h2></header>
+    <dl class="panel-body definition-grid">
+        <div><dt>Client</dt><dd>{{ market.client or '—' }}</dd></div>
+        <div><dt>Prestataire</dt><dd>{{ market.prestataire or '—' }}</dd></div>
+        <div><dt>Montant HT</dt><dd class="number">{{ ui.decimal(market.amount_ht) }}</dd></div>
+        <div><dt>Démarrage</dt><dd>{{ ui.date(market.starts_on) }}</dd></div>
+        <div><dt>Échéance</dt><dd>{{ ui.date(market.due_on) }}</dd></div>
+    </dl>
+</section>
+{% endif %}
+
+{% if can_assign %}
+<section class="panel" aria-labelledby="market-assignment">
+    <header class="panel-head"><h2 id="market-assignment">Bureau d’ordre</h2></header>
+    <div class="panel-body stack">
+        {% if assigned %}
+        <ul class="list-clean">
+            {% for account in assigned %}<li>{{ account.name }} · {{ account.email }}</li>{% endfor %}
+        </ul>
+        {% else %}
+        <p class="note">Aucun agent affecté à ce marché.</p>
+        {% endif %}
+        {% if bureaus %}
+        <form action="/marches/{{ market.id }}/bureau" method="post" class="action-list">
+            {{ ui.token(csrf_token) }}
+            {{ ui.bureau_select(bureaus, validation) }}
+            <button type="submit" class="button secondary">Attribuer l’accès</button>
+        </form>
+        {% else %}
+        {{ ui.field_error(validation, 'bureau_id') }}
+        {% endif %}
+    </div>
+</section>
+{% endif %}
+
+<section class="panel" aria-labelledby="board-title">
+    <header class="panel-head"><h2 id="board-title">Bordereau de prix</h2></header>
+    {% if versions %}
+    <div class="divided">
+    {% for board in versions %}
+    <details {% if loop.first %}open{% endif %}>
+        <summary class="panel-body">Version {{ board.number }} · Applicable à partir du {{ ui.date(board.effective_on) }}</summary>
+        {% if board.source_file_name %}
+        <div class="panel-body stack">
+            <a class="link wrap" href="/marches/{{ market.id }}/bordereaux/{{ board.id }}/original">Télécharger {{ board.source_file_name }}</a>
+            {% if board.source_uploaded_at %}
+            <p class="note">Déposé le {{ ui.date(board.source_uploaded_at, true) }}{% if board.source_uploader_name %} par {{ board.source_uploader_name }}{% endif %}.</p>
+            {% endif %}
+            {% if board.source_sha256 %}
+            <details><summary>Empreinte SHA-256 du bordereau</summary><p class="details-body mono">{{ board.source_sha256 }}</p></details>
+            {% endif %}
+        </div>
+        {% endif %}
+        {% if board.lines %}
+        <div class="table-scroll" role="region" tabindex="0" aria-label="Prestations du bordereau version {{ board.number }}">
+            <table>
+                <caption class="sr-only">Prestations du bordereau version {{ board.number }}</caption>
+                <thead><tr><th scope="col">Code</th><th scope="col">Désignation</th><th scope="col">Unité</th><th scope="col" class="right">Prix unitaire HT</th></tr></thead>
+                <tbody>
+                {% for line in board.lines %}
+                <tr>
+                    <th scope="row" class="mono">{{ line.code }}</th>
+                    <td class="wrap">{{ line.designation or '—' }}</td>
+                    <td>{{ line.unit }}</td>
+                    <td class="right number">{{ ui.decimal(line.unit_price) }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="empty">Aucune prestation enregistrée dans cette version.</p>
+        {% endif %}
+    </details>
+    {% endfor %}
+    </div>
+    {% else %}
+    <p class="empty">Aucun bordereau enregistré.</p>
+    {% endif %}
+</section>
+{% endblock %}

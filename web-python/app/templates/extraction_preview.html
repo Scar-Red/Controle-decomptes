@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Test d’extraction · Contrôle des décomptes{% endblock %}
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1 id="extraction-form-title">Test d’extraction</h1>
+        <p class="summary">Inspectez le JSON extrait d’un document sans créer de dossier.</p>
+    </div>
+</header>
+
+{% if service_error %}
+<p class="alert" data-tone="danger" role="alert">{{ service_error }}</p>
+{% endif %}
+
+<div class="stack">
+    <section class="panel" aria-labelledby="extraction-form-title">
+        <form action="/tests/extraction" method="post" enctype="multipart/form-data" class="panel-body stack">
+            {{ ui.token(csrf_token) }}
+            <div class="field">
+                <label for="profile">Type de document</label>
+                <select id="profile" name="profile" class="input" required {{ ui.field_state(validation, 'profile') }}>
+                    {% for key, label in profiles.items() %}
+                    <option value="{{ key }}" {% if key == selected_profile %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                {{ ui.field_error(validation, 'profile') }}
+            </div>
+            {{ ui.input('file', 'Document', validation, values, 'file', true, accept=document_accept) }}
+            <p class="note">{{ document_formats }} · 20 Mio maximum.</p>
+            <label class="control-check">
+                <input type="checkbox" name="glm_only" value="1" {% if glm_only %}checked{% endif %}>
+                GLM-OCR uniquement pour les images
+            </label>
+            <button type="submit" class="button" id="extraction-submit">Extraire les données</button>
+            <span class="note" id="extraction-status" role="status"></span>
+        </form>
+    </section>
+
+    {% if extracted_json is defined %}
+    <section class="panel" aria-labelledby="extraction-result-title">
+        <header class="panel-head">
+            <h2 id="extraction-result-title">{{ 'Transcription de secours' if fallback_used else 'Résultat JSON' }}</h2>
+            <p class="note wrap">{{ file_name }}</p>
+        </header>
+        <div class="panel-body">
+            <pre class="json-output" tabindex="0" aria-labelledby="extraction-result-title"><code id="extracted-json">{{ extracted_json }}</code></pre>
+        </div>
+    </section>
+    {% endif %}
+</div>
+<script>
+    const extractionButton = document.getElementById("extraction-submit");
+    const extractionStatus = document.getElementById("extraction-status");
+    extractionButton.form.addEventListener("submit", () => {
+        extractionButton.disabled = true;
+        extractionStatus.textContent = "Analyse en cours…";
+    });
+    window.addEventListener("pageshow", () => {
+        extractionButton.disabled = false;
+        extractionStatus.textContent = "";
+    });
+</script>
+{% endblock %}

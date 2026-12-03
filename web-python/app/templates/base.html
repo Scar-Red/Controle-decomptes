@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="fr" data-theme="{{ theme|default('system', true) }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Contrôle des décomptes{% endblock %}</title>
+    <link rel="stylesheet" href="/static/app.css">
+    {% block head %}{% endblock %}
+</head>
+<body>
+{% import "_macros.html" as ui %}
+{% set current_path = request.url.path if request is defined else '' %}
+{% set validation = errors or {} %}
+<a href="#main-content" class="skip button">Aller au contenu</a>
+{% if user %}
+<div class="shell">
+    <aside class="sidebar">
+        <a class="brand" href="/dashboard">
+            <span class="logo" aria-hidden="true">CD</span> Contrôle des décomptes
+        </a>
+        <nav class="nav" aria-label="Navigation principale">
+            <a href="/dashboard" {% if current_path == '/dashboard' %}aria-current="page"{% endif %}>Tableau de bord</a>
+            <a href="/marches" {% if current_path.startswith('/marches') %}aria-current="location"{% endif %}>Marchés</a>
+            <a href="/decomptes" {% if current_path.startswith('/decomptes') %}aria-current="location"{% endif %}>Décomptes</a>
+            <a href="/tests/extraction" {% if current_path == '/tests/extraction' %}aria-current="page"{% endif %}>Test d’extraction</a>
+            <a href="/settings/profile" {% if current_path.startswith('/settings') %}aria-current="location"{% endif %}>Compte</a>
+        </nav>
+        <div class="sidebar-footer">
+            <div class="sidebar-user">
+                <strong>{{ user.name }}</strong>
+                <small>{{ ui.role_name(user.role) }}</small>
+            </div>
+            <form action="/logout" method="post">
+                {{ ui.token(csrf_token) }}
+                <button class="nav-action" type="submit">Se déconnecter</button>
+            </form>
+        </div>
+    </aside>
+    <main id="main-content" class="main">
+        <div class="page">
+            {{ ui.messages(notice, validation) }}
+            {% block content %}{% endblock %}
+        </div>
+    </main>
+</div>
+{% else %}
+<main id="main-content" class="auth-shell">
+    {{ ui.messages(notice, validation) }}
+    {% block anonymous %}{% endblock %}
+</main>
+{% endif %}
+</body>
+</html>

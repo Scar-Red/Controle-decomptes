@@ -1,7 +1,7 @@
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, JsonValue, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 
 MAX_LINES = 2000
@@ -11,7 +11,8 @@ Unit = Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)]
 Designation = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 Severity = Literal["ERREUR", "BLOCAGE", "ALERTE", "ECART", "REVUE"]
 Status = Literal["CONFORME", "ERREUR", "BLOCAGE", "ALERTE", "ECART", "REVUE"]
-Rule = Literal["RM-01", "RM-02", "RM-03", "RM-04", "RM-05", "RM-06", "RM-07"]
+Rule = Literal["RM-01", "RM-02", "RM-03", "RM-04", "RM-05", "RM-06", "RM-07", "RM-08"]
+PageNumber = Annotated[int, Field(ge=1, le=50)]
 
 
 class Line(BaseModel):
@@ -24,6 +25,12 @@ class Line(BaseModel):
     cumulative_quantity: DecimalValue | None = None
     unit_price: DecimalValue | None = None
     amount: DecimalValue | None = None
+    page: PageNumber | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StatementTotal(BaseModel):
+    page: PageNumber | None = None
+    amount_ht: DecimalValue | None
 
 
 class ContractLine(BaseModel):
@@ -32,10 +39,14 @@ class ContractLine(BaseModel):
     unit_price: DecimalValue
 
 
-class HistoryLine(BaseModel):
+class PreviousLine(BaseModel):
     code: Code
-    quantity: DecimalValue
+    cumulative_quantity: DecimalValue | None
+
+
+class PreviousStatement(BaseModel):
     source: str = Field(min_length=1, max_length=250)
+    lines: list[PreviousLine] = Field(max_length=MAX_LINES)
 
 
 class Anomaly(BaseModel):
@@ -51,12 +62,60 @@ class Anomaly(BaseModel):
 class ExtractionResult(BaseModel):
     lines: list[Line]
     issues: list[Anomaly]
+    totals: list[StatementTotal] = Field(default_factory=list, max_length=51, exclude_if=lambda value: not value)
+
+
+class InvoiceFields(BaseModel):
+    amount_ht: DecimalValue | None = None
+    vat_rate: Annotated[DecimalValue, Field(ge=0, le=100)] | None = None
+    vat_amount: DecimalValue | None = None
+    amount_ttc: DecimalValue | None = None
+
+
+class InvoiceExtraction(BaseModel):
+    fields: InvoiceFields
+    issues: list[str]
+
+
+class BoardLine(BaseModel):
+    code: Annotated[Code, StringConstraints(min_length=1)]
+    designation: Annotated[Designation, StringConstraints(min_length=1)]
+    unit: Annotated[Unit, StringConstraints(min_length=1)]
+    unit_price: Annotated[DecimalValue, Field(ge=0)]
+
+
+class BoardExtraction(BaseModel):
+    lines: list[BoardLine]
+    issues: list[str]
+    ocr_pages: list[int] = Field(default_factory=list)
+
+
+ExtractionProfile = Literal["texte", "decompte", "facture", "bordereau"]
+
+
+class TextPage(BaseModel):
+    page: int
+    text: str
+
+
+class TextExtraction(BaseModel):
+    pages: list[TextPage]
+    issues: list[str]
+
+
+class DocumentOcrResult(BaseModel):
+    engine: Literal["GLM-OCR", "Tesseract"] = "GLM-OCR"
+    profile: ExtractionProfile
+    result: TextExtraction | ExtractionResult | InvoiceExtraction | BoardExtraction
 
 
 class CheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     lines: list[Line] = Field(min_length=1, max_length=MAX_LINES)
     contract: list[ContractLine] = Field(max_length=10000)
-    history: list[HistoryLine] = Field(default_factory=list, max_length=100000)
+    previous_statement: PreviousStatement | None = None
+    totals: list[StatementTotal] | None = Field(default=None, max_length=51)
 
 
 class CheckResult(BaseModel):

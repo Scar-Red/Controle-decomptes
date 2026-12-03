@@ -13,5 +13,6 @@ __pycache__/
 *.mdf
 *.ldf
 /dataset/
-/web-app/storage/app/private/*
-!/web-app/storage/app/private/.gitignore
+/web-python/storage/
+/.archive-laravel/
+/.models/

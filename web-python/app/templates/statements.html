@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Décomptes · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set chosen = selected_market.id|default(selected_market)|string %}
+<header class="page-heading">
+    <h1 id="statements-title">Décomptes</h1>
+    {% if can_deposit|default(false) %}
+    <a href="/dashboard{% if chosen and chosen != 'None' %}?marche_id={{ chosen|urlencode }}{% endif %}#depot" class="button">Nouveau traitement</a>
+    {% endif %}
+</header>
+<section class="panel" aria-labelledby="statements-title">
+    <form class="panel-body filter-bar" action="/decomptes" method="get">
+        <div class="field">
+            <label for="filter-market">Marché</label>
+            <select class="input" name="marche_id" id="filter-market">
+                <option value="">Tous les marchés</option>
+                {% for market in markets %}
+                <option value="{{ market.id }}" {% if market.id|string == chosen %}selected{% endif %}>{{ market.reference }} · {{ market.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="filter-status">Statut</label>
+            <select class="input" name="status" id="filter-status">
+                <option value="">Tous les statuts</option>
+                {% for key in statuses %}
+                <option value="{{ key }}" {% if key == status %}selected{% endif %}>{{ ui.status_label(key) }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="button secondary">Filtrer</button>
+    </form>
+    {% if total and total > 0 %}<p class="panel-body note">{{ total }} {{ 'résultat' if total == 1 else 'résultats' }}</p>{% endif %}
+    {{ ui.statement_table(statements) }}
+    {% if pages is defined and pages > 1 %}
+    {% set suffix = ('&marche_id=' ~ (chosen|urlencode) if chosen and chosen != 'None' else '') ~ ('&status=' ~ (status|urlencode) if status else '') %}
+    <nav class="panel-foot page-links" aria-label="Pages des décomptes">
+        {% if page > 1 %}<a href="?page={{ page - 1 }}{{ suffix }}" class="button secondary">Page précédente</a>{% endif %}
+        <p class="note">Page {{ page }} sur {{ pages }}</p>
+        {% if page < pages %}<a href="?page={{ page + 1 }}{{ suffix }}" class="button secondary">Page suivante</a>{% endif %}
+    </nav>
+    {% endif %}
+</section>
+{% endblock %}

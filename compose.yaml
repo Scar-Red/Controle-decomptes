@@ -1,13 +1,14 @@
 name: controle-decomptes
 
-x-laravel-environment: &laravel-environment
-  APP_NAME: Contrôle des décomptes
-  APP_ENV: local
-  APP_KEY: ${CONTROLE_APP_KEY:?Définir CONTROLE_APP_KEY dans .env}
-  APP_DEBUG: "false"
-  APP_URL: http://localhost:${CONTROLE_WEB_PORT:-8000}
-  APP_LOCALE: fr
-  APP_FALLBACK_LOCALE: fr
+x-python-environment: &python-environment
+  CONTROLE_APP_KEY: ${CONTROLE_APP_KEY:?Définir CONTROLE_APP_KEY dans .env}
+  CONTROLE_PUBLIC_URL: ${CONTROLE_PUBLIC_URL:-http://localhost:8000}
+  CONTROLE_COOKIE_SECURE: ${CONTROLE_COOKIE_SECURE:-0}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_FROM: ${SMTP_FROM:-}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   DB_CONNECTION: sqlsrv
   DB_HOST: sqlserver
   DB_PORT: "1433"
@@ -16,11 +17,7 @@ x-laravel-environment: &laravel-environment
   DB_PASSWORD: ${CONTROLE_DB_PASSWORD:?Définir CONTROLE_DB_PASSWORD dans .env}
   DB_ENCRYPT: "yes"
   DB_TRUST_SERVER_CERTIFICATE: "true"
-  SESSION_DRIVER: database
-  SESSION_ENCRYPT: "true"
-  CACHE_STORE: database
-  QUEUE_CONNECTION: database
-  DB_QUEUE_RETRY_AFTER: "360"
+  STORAGE_ROOT: /app/storage/app/private
   AI_SERVICE_URL: http://ai:8001
   AI_SERVICE_TIMEOUT: "240"
 
@@ -56,6 +53,11 @@ services:
 
   ai:
     build: ./ai-service
+    environment:
+      GLM_OCR_MODEL_DIR: /models/glm-ocr
+      GLM_OCR_DEVICE: ${GLM_OCR_DEVICE:-auto}
+    volumes:
+      - ${GLM_OCR_HOST_MODEL_DIR:-glm-ocr-model}:/models/glm-ocr
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=3).close()"]
       interval: 10s
@@ -63,18 +65,18 @@ services:
       retries: 6
 
   migrate:
-    image: controle-decomptes-web:local
+    image: controle-decomptes-python:local
     pull_policy: never
-    environment: *laravel-environment
+    environment: *python-environment
     depends_on:
       sql-init:
         condition: service_completed_successfully
-    command: ["php", "artisan", "migrate", "--force"]
+    command: ["python", "-m", "app.cli", "init"]
 
   web:
-    image: controle-decomptes-web:local
-    build: ./web-app
-    environment: *laravel-environment
+    image: controle-decomptes-python:local
+    build: ./web-python
+    environment: *python-environment
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -85,15 +87,15 @@ services:
     ports:
       - 127.0.0.1:${CONTROLE_WEB_PORT:-8000}:8000
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/up"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/up', timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 6
 
   worker:
-    image: controle-decomptes-web:local
+    image: controle-decomptes-python:local
     pull_policy: never
-    environment: *laravel-environment
+    environment: *python-environment
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -101,8 +103,9 @@ services:
         condition: service_healthy
     volumes:
       - dossier-files:/app/storage/app/private
-    command: ["php", "artisan", "queue:work", "--tries=1", "--timeout=330"]
+    command: ["python", "-m", "app.worker"]
 
 volumes:
   sqlserver-data:
   dossier-files:
+  glm-ocr-model:

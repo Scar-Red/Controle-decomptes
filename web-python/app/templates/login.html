@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Connexion · Contrôle des décomptes{% endblock %}
+{% block anonymous %}
+{% set value = values or {} %}
+<section class="panel auth-card stack" aria-labelledby="login-title">
+    <a class="brand" href="/"><span class="logo" aria-hidden="true">CD</span> Contrôle des décomptes</a>
+    <div class="stack">
+        <h1 id="login-title">Connexion</h1>
+    </div>
+    <form action="/login" method="post" class="stack">
+        {{ ui.token(csrf_token) }}
+        {{ ui.input('email', 'Adresse e-mail', validation, value, type='email', required=true, autocomplete='username') }}
+        {{ ui.input('password', 'Mot de passe', validation, value, type='password', required=true, autocomplete='current-password') }}
+        <button class="button" type="submit">Se connecter</button>
+    </form>
+    <a class="link" href="/forgot-password">Mot de passe oublié ?</a>
+</section>
+{% endblock %}

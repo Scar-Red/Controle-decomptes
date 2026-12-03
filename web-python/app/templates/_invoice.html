@@ -1,0 +1,84 @@
+<section id="facture" aria-labelledby="invoice-title">
+    {% set reviewing_invoice = request.url.path.endswith('/facture/verifier') %}
+    <header class="panel-foot">
+        <div class="action-list">
+            <h3 id="invoice-title">Facture du décompte</h3>
+            {% if invoice %}{{ ui.badge('BLOQUE' if invoice_difference else invoice.status) }}{% endif %}
+        </div>
+    </header>
+    {% if invoice %}
+    {% set invoice_name = invoice.file_name|default(invoice.name) %}
+    <div class="panel-body stack">
+        <a href="{{ act }}/facture/original" class="link wrap">Télécharger {{ invoice_name }}</a>
+        {% if invoice.sha256 %}
+        <details><summary>Empreinte SHA-256 de la facture</summary><p class="details-body mono">{{ invoice.sha256 }}</p></details>
+        {% endif %}
+        {% if invoice.status == 'EN_ATTENTE' %}
+        <a class="link" href="{{ act }}#facture">Actualiser le contrôle</a>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% set result = (invoice.results or {}) if invoice else {} %}
+    {% set fields = result.get('fields', {}) %}
+    {% if result %}
+    <div class="panel-foot stack">
+        <h3>Montants de la facture</h3>
+        <dl class="definition-grid">
+            {% for key, label in [('amount_ht','Montant HT'),('vat_rate','Taux de TVA (%)'),('vat_amount','Montant de TVA'),('amount_ttc','Montant TTC')] %}
+            <div><dt>{{ label }}</dt><dd class="number">{{ ui.decimal(fields.get(key)) }}</dd></div>
+            {% endfor %}
+            <div><dt>TVA calculée</dt><dd class="number">{{ ui.decimal(result.get('expected_vat')) }}</dd></div>
+            <div><dt>TTC attendu (HT + TVA)</dt><dd class="number">{{ ui.decimal(result.get('expected_ttc')) }}</dd></div>
+        </dl>
+        {% if result.get('issues') %}
+        <ul class="alert findings" data-tone="{{ 'danger' if invoice.status == 'BLOQUE' else 'warning' }}" aria-label="Constats du contrôle de la facture">
+            {% for issue in result.issues %}<li>{{ issue }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {% if invoice_difference %}
+        <p class="alert" data-tone="danger">
+            Le HT déclaré sur la facture ({{ ui.decimal(invoice_difference[0]) }}) diffère du total HT vérifié
+            du décompte ({{ ui.decimal(invoice_difference[1]) }}).
+        </p>
+        {% endif %}
+    </div>
+    {% elif not invoice %}
+    <p class="panel-body note">Aucune facture jointe.</p>
+    {% endif %}
+
+    {% if invoice and can_review_invoice %}
+    {% set invoice_submitted = reviewing_invoice %}
+    {% set review_fields = value if invoice_submitted else fields %}
+    <details class="panel-foot" {% if invoice_submitted %}open{% endif %}>
+        <summary>Vérifier les montants</summary>
+        <form action="{{ act }}/facture/verifier" method="post" class="details-body stack">
+            {{ ui.token(csrf_token) }}
+            <input type="hidden" name="invoice_id" value="{{ invoice.id }}">
+            <p class="note">Renseignez le taux de TVA ou son montant.</p>
+            <div class="fields">
+                {{ ui.input('amount_ht','Montant HT', validation, review_fields, required=true, mode='decimal') }}
+                {{ ui.input('vat_rate','Taux de TVA (%)', validation, review_fields, mode='decimal') }}
+                {{ ui.input('vat_amount','Montant de TVA', validation, review_fields, mode='decimal') }}
+                {{ ui.input('amount_ttc','Montant TTC', validation, review_fields, required=true, mode='decimal') }}
+            </div>
+            {{ ui.field_error(validation, 'invoice_id') }}
+            {% if reviewing_invoice %}{{ ui.field_error(validation, 'invoice') }}{% endif %}
+            <button class="button" type="submit">Enregistrer et contrôler</button>
+        </form>
+    </details>
+    {% endif %}
+
+    {% if (validation.get('invoice') or validation.get('invoice_id')) and ((not can_review_invoice and reviewing_invoice) or (not can_attach_invoice and not reviewing_invoice)) %}
+    <div class="panel-body">{{ ui.field_error(validation, 'invoice') }}{{ ui.field_error(validation, 'invoice_id') }}</div>
+    {% endif %}
+
+    {% if can_attach_invoice %}
+    <form action="{{ act }}/facture" method="post" enctype="multipart/form-data" class="panel-foot stack">
+        {{ ui.token(csrf_token) }}
+        {{ ui.input('invoice', 'Nouvelle facture' if invoice else 'Facture à joindre', {} if reviewing_invoice else validation, {}, 'file', true, accept=document_accept) }}
+        <p class="note">{{ document_formats }} · 20 Mio maximum.</p>
+        <button class="button secondary" type="submit">Joindre la facture</button>
+    </form>
+    {% endif %}
+</section>

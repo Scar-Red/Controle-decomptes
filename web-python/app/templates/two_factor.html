@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Authentification à deux facteurs · Contrôle des décomptes{% endblock %}
+{% block anonymous %}
+<section class="panel auth-card stack" aria-labelledby="challenge-title">
+    <div class="stack">
+        <h1 id="challenge-title">Authentification à deux facteurs</h1>
+        <p class="summary">Saisissez le code généré par votre application d’authentification.</p>
+    </div>
+    <form class="stack" action="/two-factor-challenge" method="post">
+        {{ ui.token(csrf_token) }}
+        {{ ui.input('code', 'Code à 6 chiffres', validation, {}, required=true, maxlength=6, autocomplete='one-time-code', mode='numeric') }}
+        <button class="button" type="submit">Vérifier le code</button>
+    </form>
+    <details {% if validation.get('recovery_code') %}open{% endif %}>
+        <summary>Utiliser un code de récupération</summary>
+        <form class="stack details-body" action="/two-factor-challenge" method="post">
+            {{ ui.token(csrf_token) }}
+            {{ ui.input('recovery_code', 'Code de récupération', validation, {}, required=true, autocomplete='off') }}
+            <button class="button secondary" type="submit">Vérifier le code de récupération</button>
+        </form>
+    </details>
+    <a href="/login" class="link">Revenir à la connexion</a>
+</section>
+{% endblock %}

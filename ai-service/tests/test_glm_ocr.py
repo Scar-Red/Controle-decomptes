@@ -1,0 +1,278 @@
+import sys
+from contextlib import nullcontext
+from io import BytesIO
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.glm_ocr import load_transformers, output_rows
+from app.main import app
+from app.pdf_extraction import GLM_PREVIEW_SECONDS, Word, normalize_image
+from test_api import pdf
+
+
+def scan(format: str = "PDF") -> bytes:
+    output = BytesIO()
+    with Image.new("RGB", (400, 100), "white") as image:
+        image.save(output, format=format)
+    return output.getvalue()
+
+
+def test_image_normalization_orients_phone_photos_and_flattens_png_transparency():
+    jpeg = BytesIO()
+    with Image.new("RGB", (10, 20)) as image:
+        exif = image.getexif()
+        exif[274] = 6
+        image.save(jpeg, "JPEG", exif=exif)
+    with Image.open(BytesIO(normalize_image(jpeg.getvalue(), ".jpeg"))) as page:
+        assert page.size == (20, 10)
+        assert page.mode == "RGB"
+
+    png = BytesIO()
+    with Image.new("RGBA", (10, 20), (0, 0, 0, 0)) as image:
+        image.save(png, "PNG")
+    with Image.open(BytesIO(normalize_image(png.getvalue(), ".png"))) as page:
+        assert page.getpixel((0, 0)) == (255, 255, 255)
+
+
+def fixture_transformers(monkeypatch, tmp_path, content, *, ready=True):
+    monkeypatch.setenv("GLM_OCR_MODEL_DIR", str(tmp_path))
+    if ready:
+        (tmp_path / "config.json").touch()
+        (tmp_path / "model.safetensors").touch()
+    sent = []
+
+    class Inputs(dict):
+        def to(self, *, device, dtype):
+            assert (device, dtype) == ("cpu", "float32")
+            return self
+
+    class Processor:
+        def apply_chat_template(self, messages, **options):
+            image, text = messages[0]["content"]
+            assert messages[0]["role"] == "user"
+            assert image["image"].mode == "RGB"
+            assert options == {
+                "tokenize": True, "add_generation_prompt": True,
+                "return_dict": True, "return_tensors": "pt",
+            }
+            sent.append(text["text"])
+            return Inputs(input_ids=SimpleNamespace(shape=(1, 3)))
+
+        def decode(self, tokens, *, skip_special_tokens):
+            assert tokens == [17, 21] and skip_special_tokens is True
+            return content
+
+    class Output:
+        def __getitem__(self, selection):
+            assert selection == (0, slice(3, None))
+            return [17, 21]
+
+    class Model:
+        device = "cpu"
+        dtype = "float32"
+
+        def generate(self, *, input_ids, do_sample, max_new_tokens, max_time):
+            assert input_ids.shape == (1, 3)
+            assert do_sample is False and max_new_tokens == 4096 and max_time > 0
+            return Output()
+
+    def load(directory, device):
+        sent.append((directory, device))
+        assert directory == tmp_path
+        return Processor(), Model(), nullcontext
+
+    monkeypatch.setattr("app.glm_ocr.load_transformers", load)
+    return sent
+
+
+def test_transformers_loads_only_local_safetensors(monkeypatch, tmp_path):
+    calls = []
+
+    class Model:
+        def to(self, device):
+            assert device == "cuda"
+            return self
+
+        def eval(self):
+            return self
+
+    def processor(path, **options):
+        calls.append(("processor", path, options))
+
+    def model(path, **options):
+        calls.append(("model", path, options))
+        return Model()
+
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: True, is_bf16_supported=lambda: True),
+        bfloat16="bfloat16", float32="float32", inference_mode=nullcontext,
+    ))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(
+        AutoProcessor=SimpleNamespace(from_pretrained=processor),
+        GlmOcrForConditionalGeneration=SimpleNamespace(from_pretrained=model),
+    ))
+    load_transformers.__wrapped__(tmp_path, "auto")
+
+    assert calls == [
+        ("processor", tmp_path, {"local_files_only": True, "trust_remote_code": False}),
+        ("model", tmp_path, {"local_files_only": True, "use_safetensors": True, "dtype": "bfloat16"}),
+    ]
+
+
+@pytest.mark.parametrize(("path", "extension", "format", "content", "prompt"), [
+    (
+        "/extract",
+        "jpg", "JPEG",
+        "Code Unit Quantit Quantit prcidente Quantit du mois Quantit cumul Prix unitaire HT Montant HT\n"
+        "A102 m3 3 2 1 3 250,00 750,00",
+        "Table Recognition:",
+    ),
+    (
+        "/extract-board",
+        "png", "PNG",
+        '<table border="1"><tr><td>Code</td><td>D designation</td><td>Unit</td><td>Prix unitaire HT</td></tr>'
+        "<tr><td>A102</td><td>Terrassement</td><td>m3</td><td>250,00</td></tr></table>",
+        "Table Recognition:",
+    ),
+    (
+        "/extract-invoice",
+        "jpeg", "JPEG",
+        "Total HT : 1000,00\nTaux TVA : 20%\nTotal TVA : 200,00\nTotal TTC : 1200,00",
+        "Text Recognition:",
+    ),
+])
+@pytest.mark.parametrize("preview", [False, True])
+def test_glm_recognizes_images_and_keeps_review(monkeypatch, tmp_path, path, extension, format, content, prompt, preview):
+    sent = fixture_transformers(monkeypatch, tmp_path, content)
+    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
+    profile = {"/extract": "decompte", "/extract-board": "bordereau", "/extract-invoice": "facture"}[path]
+    request_path = f"/extract-document?profile={profile}" if preview else path
+    with TestClient(app) as client:
+        response = client.post(request_path, files={"file": (f"scan.{extension}", scan(format))})
+    assert response.status_code == 200
+    result = response.json()
+    if preview:
+        assert result["engine"] == "GLM-OCR"
+        assert result["profile"] == profile
+        result = result["result"]
+    assert sent[1] == prompt
+    if path == "/extract":
+        assert result["lines"][0]["previous_quantity"] == "2"
+        assert result["lines"][0]["cumulative_quantity"] == "3"
+        assert result["issues"][0]["evidence"] == {"page": 1, "ocr": "GLM-OCR"}
+    elif path == "/extract-board":
+        assert result["lines"][0]["unit_price"] == "250.00"
+        assert result["ocr_pages"] == [1]
+        assert result["issues"] == []
+    else:
+        assert result["fields"]["amount_ttc"] == "1200.00"
+        assert "GLM-OCR" in result["issues"][0]
+
+
+def test_pdf_preview_transcribes_native_pdf_with_glm(monkeypatch, tmp_path):
+    sent = fixture_transformers(monkeypatch, tmp_path, "Résultat OCR\nDeuxième ligne")
+    monkeypatch.setenv("GLM_OCR_DEVICE", "cpu")
+    with TestClient(app) as client:
+        response = client.post(
+            "/extract-document", files={"file": ("natif.pdf", pdf(rows=[("Texte PDF natif",)]), "application/pdf")},
+        )
+    assert response.status_code == 200
+    assert response.json() == {
+        "engine": "GLM-OCR",
+        "profile": "texte",
+        "result": {"pages": [{"page": 1, "text": "Résultat OCR\nDeuxième ligne"}], "issues": []},
+    }
+    assert sent == [(tmp_path, "cpu"), "Text Recognition:"]
+
+
+def test_preview_reports_model_unavailable_and_refuses_excel_and_mislabeled_images(monkeypatch, tmp_path):
+    sent = fixture_transformers(monkeypatch, tmp_path, "", ready=False)
+
+    def forbidden(*args):
+        pytest.fail("Le test GLM-OCR ne doit lancer aucun autre moteur.")
+
+    monkeypatch.setattr("app.pdf_extraction.ocr_rows", forbidden)
+    monkeypatch.setattr("app.pdf_extraction.native_rows", forbidden)
+    with TestClient(app) as client:
+        response = client.post("/extract-document", files={"file": ("scan.png", scan("PNG"))})
+        assert response.status_code == 503
+        assert "GLM-OCR est indisponible" in response.json()["detail"]
+        response = client.post("/extract-document", files={"file": ("table.xlsx", b"un classeur")})
+        assert response.status_code == 415
+        assert client.post("/extract-document", files={"file": ("scan.jpeg", scan("PNG"))}).status_code == 422
+    assert sent == []
+
+
+def test_pdf_preview_reports_model_timeout(monkeypatch, tmp_path):
+    fixture_transformers(monkeypatch, tmp_path, "")
+    monkeypatch.setattr("app.glm_ocr.monotonic", iter([0.0, 0.0, GLM_PREVIEW_SECONDS + 1]).__next__)
+    with TestClient(app) as client:
+        response = client.post("/extract-document", files={"file": ("scan.pdf", scan())})
+    assert response.status_code == 504
+    assert "GLM-OCR a dépassé le délai" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("cuda", [False, True])
+def test_dense_image_preview_allows_inference_beyond_the_pdf_page_limit(monkeypatch, tmp_path, cuda):
+    fixture_transformers(monkeypatch, tmp_path, "Texte numérisé")
+    if cuda:
+        monkeypatch.setenv("GLM_OCR_DEVICE", "cuda")
+    monkeypatch.setattr("app.glm_ocr.monotonic", iter([0.0, 61.0, 62.0]).__next__)
+    with TestClient(app) as client:
+        response = client.post(
+            "/extract-document", params={"allow_fallback": cuda}, files={"file": ("scan.jpg", scan("JPEG"))},
+        )
+    assert response.status_code == 200
+    assert response.json()["result"]["pages"] == [{"page": 1, "text": "Texte numérisé"}]
+
+
+def test_image_preview_identifies_fallback_text_after_timeout(monkeypatch, tmp_path):
+    fixture_transformers(monkeypatch, tmp_path, "")
+    monkeypatch.setattr("app.glm_ocr.monotonic", iter([0.0, 0.0, 61.0]).__next__)
+    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: "tesseract")
+    monkeypatch.setattr("app.pdf_extraction.ocr_rows", lambda *_: [[Word("Transcription", 0, 0, 50)]])
+    with TestClient(app) as client:
+        response = client.post(
+            "/extract-document?profile=decompte&allow_fallback=true", files={"file": ("scan.jpg", scan("JPEG"))},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["engine"] == "Tesseract"
+    assert payload["profile"] == "decompte"
+    assert payload["result"]["pages"] == [{"page": 1, "text": "Transcription"}]
+    assert "délai" in payload["result"]["issues"][0]
+
+
+@pytest.mark.parametrize(("ready", "content"), [(False, ""), (True, "page sans totaux identifiables")])
+def test_unavailable_or_unusable_glm_uses_tesseract(monkeypatch, tmp_path, ready, content):
+    sent = fixture_transformers(monkeypatch, tmp_path, content, ready=ready)
+    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: "tesseract")
+    monkeypatch.setattr("app.pdf_extraction.ocr_rows", lambda *_: [
+        [Word("Total HT 1000,00", 0, 0, 50)],
+        [Word("Total TVA 200,00", 0, 10, 50)],
+        [Word("Total TTC 1200,00", 0, 20, 50)],
+    ])
+    with TestClient(app) as client:
+        result = client.post("/extract-invoice", files={"file": ("scan.png", scan("PNG"))}).json()
+    assert len(sent) == (2 if ready else 0)
+    assert result["fields"]["amount_ttc"] == "1200.00"
+    assert "Tesseract" in result["issues"][0]
+
+
+def test_merged_cells_preserve_column_positions():
+    assert output_rows(
+        "<table><tr><td rowspan='2'>A</td><td colspan='2'>B</td></tr>"
+        "<tr><td>C</td><td>D</td></tr></table>",
+        table=True,
+    ) == [["A", "B", ""], ["", "C", "D"]]
+
+
+def test_plain_board_preserves_designation_and_rejects_ambiguous_price():
+    header = "Code Désignation Unité Prix unitaire HT\n"
+    assert output_rows(header + "A102 Terrassement courant m3 250,00", table=True)[1] == [
+        "A102", "Terrassement courant", "m3", "250,00",
+    ]
+    assert output_rows(header + "A102 Terrassement courant m3 1 250,00", table=True) == []

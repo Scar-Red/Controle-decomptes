@@ -1,9 +1,11 @@
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
+from app.extraction import extract_totals
 from app.main import app
 
 
@@ -15,19 +17,20 @@ LINE = {
     "unit_price": "250", "amount": "27500",
 }
 CONTRACT = [{"code": "A102", "unit": "m²", "unit_price": "250"}]
-HISTORY = [
-    {"code": "A102", "quantity": "20", "source": "D-01 v1"},
-    {"code": "A102", "quantity": "50", "source": "D-02 v1"},
-    {"code": "B208", "quantity": "80", "source": "D-02 v1"},
-]
+PREVIOUS = {"source": "D-02 v1", "lines": [
+    {"code": "a102", "cumulative_quantity": "70"},
+    {"code": "B208", "cumulative_quantity": "80"},
+]}
 HEADINGS = (
     "Code", "Désignation", "Unité", "Quantité", "Quantité précédente",
     "Quantité du mois", "Quantité cumulée", "Prix unitaire HT", "Montant HT",
 )
 
 
-def checked(lines, *, contract=CONTRACT, history=HISTORY):
-    response = client.post("/check", json={"lines": lines, "contract": contract, "history": history})
+def checked(lines, *, contract=CONTRACT, previous=PREVIOUS, totals=None):
+    response = client.post("/check", json={
+        "lines": lines, "contract": contract, "previous_statement": previous, "totals": totals,
+    })
     assert response.status_code == 200
     return response.json()
 
@@ -46,9 +49,8 @@ def test_consistent_statement_and_exact_decimals():
         **LINE, "quantity": "0.1", "previous_quantity": "0.1", "month_quantity": "0.2",
         "cumulative_quantity": "0.3", "unit_price": "0.7", "amount": "0.21",
     }
-    assert checked([line], contract=[{"code": "A102", "unit_price": "0.7"}], history=[
-        {"code": "A102", "quantity": "0.1", "source": "D-01 v1"},
-    ])["status"] == "CONFORME"
+    previous = {"source": "D-01 v1", "lines": [{"code": "A102", "cumulative_quantity": "0.1"}]}
+    assert checked([line], contract=[{"code": "A102", "unit_price": "0.7"}], previous=previous)["status"] == "CONFORME"
 
 
 def test_missing_code_is_not_price_blockage():
@@ -72,14 +74,45 @@ def test_price_is_blocking_and_uses_declared_price_for_amount():
     assert (anomaly["rule"], anomaly["observed"], anomaly["expected"]) == ("RM-03", "275", "250")
 
 
-def test_previous_quantity_uses_only_historical_quantity_for_the_same_code():
+def test_previous_quantity_uses_the_predecessors_cumulative_quantity_for_the_same_code():
     result = checked([{**LINE, "previous_quantity": "65", "cumulative_quantity": "105", "amount": "26250"}])
     assert result["status"] == "ALERTE"
     anomaly, = result["anomalies"]
     assert (anomaly["rule"], anomaly["observed"], anomaly["expected"]) == ("RM-04", "65", "70")
-    assert anomaly["evidence"] == {"line": 1, "difference": "-5", "history": [
-        {"quantity": "20", "source": "D-01 v1"}, {"quantity": "50", "source": "D-02 v1"},
-    ]}
+    assert anomaly["evidence"] == {
+        "line": 1, "difference": "-5",
+        "previous_statement": {"source": "D-02 v1", "cumulative_quantity": "70", "code_present": True},
+    }
+
+
+def test_cumulative_quantities_roll_forward_over_three_statements():
+    quantities = [
+        ("0.00", "2535.00", "2535.00"),
+        ("2535.00", "1677.43", "4212.43"),
+        ("4212.43", "3059.63", "7272.06"),
+    ]
+    contract = [{"code": "E1-1", "unit": "m³", "unit_price": "65.00"}]
+    previous = None
+    for number, (opening, month, cumulative) in enumerate(quantities, start=1):
+        line = {
+            "code": "E1-1", "unit": "m³", "quantity": "7325.00",
+            "previous_quantity": opening, "month_quantity": month, "cumulative_quantity": cumulative,
+            "unit_price": "65.00", "amount": str(Decimal(cumulative) * Decimal("65.00")),
+        }
+        assert checked([line], contract=contract, previous=previous) == {"status": "CONFORME", "anomalies": []}
+        previous = {"source": f"D-{number:02} v1", "lines": [{"code": "E1-1", "cumulative_quantity": cumulative}]}
+
+
+@pytest.mark.parametrize(("prior_lines", "expected"), [
+    ([], "0"),
+    ([{"code": "A102", "cumulative_quantity": None}], None),
+    ([{"code": "A102", "cumulative_quantity": "70"}, {"code": "a102", "cumulative_quantity": "80"}], None),
+])
+def test_report_distinguishes_an_absent_code_from_an_unusable_cumulative(prior_lines, expected):
+    result = checked([LINE], previous={"source": "D-02 v1", "lines": prior_lines})
+    anomaly, = result["anomalies"]
+    assert (anomaly["rule"], anomaly["expected"], anomaly["severity"]) == ("RM-04", expected, "ALERTE")
+    assert anomaly["evidence"]["previous_statement"]["code_present"] is bool(prior_lines)
 
 
 def test_calculation_controls_use_the_displayed_values():
@@ -104,6 +137,36 @@ def test_critical_unknown_is_review_without_invented_price():
     assert anomaly["evidence"]["fields"] == ["unit_price"]
 
 
+def test_total_ht_checks_use_the_declared_amounts_for_each_scope():
+    lines = [{**LINE, "page": 1}, {**LINE, "code": "B208", "page": 2, "previous_quantity": "80",
+                                    "cumulative_quantity": "120", "amount": "30000"}]
+    contract = [*CONTRACT, {"code": "B208", "unit_price": "250"}]
+    pages = [{"page": 1, "amount_ht": "27500"}, {"page": 2, "amount_ht": "30000"}]
+    assert checked(lines, contract=contract, totals=pages)["status"] == "CONFORME"
+    result = checked(lines, contract=contract, totals=[
+        {**pages[0], "amount_ht": "27000"}, pages[1], {"amount_ht": "58000"},
+    ])
+    assert result["status"] == "ECART"
+    assert [(item["rule"], item["evidence"], item["expected"]) for item in result["anomalies"]] == [
+        ("RM-08", {"page": 1}, "27500"), ("RM-08", {}, "57500"),
+    ]
+    partial = checked(lines, contract=contract, totals=[pages[0]])
+    assert [(item["rule"], item["severity"]) for item in partial["anomalies"]] == [("RM-08", "REVUE")]
+
+
+def test_generic_footers_on_distinct_pages_are_checked_against_their_pages():
+    totals = extract_totals([
+        ("total", 1, Decimal("27500")),
+        ("total", 2, Decimal("30000")),
+        ("grand", 2, Decimal("57500")),
+    ])
+    assert [total.model_dump(mode="json") for total in totals] == [
+        {"page": None, "amount_ht": "57500"},
+        {"page": 1, "amount_ht": "27500"},
+        {"page": 2, "amount_ht": "30000"},
+    ]
+
+
 def spreadsheet(*rows, headings=HEADINGS):
     workbook = Workbook()
     worksheet = workbook.active
@@ -120,7 +183,7 @@ def spreadsheet(*rows, headings=HEADINGS):
 
 def test_xlsx_reorders_quantities_by_header_and_normalizes_amount():
     headings = (*HEADINGS[:3], HEADINGS[5], HEADINGS[4], HEADINGS[3], *HEADINGS[6:])
-    response = client.post("/extract", files={"file": (
+    response = client.post("/extract", params={"legacy_xlsx": "true"}, files={"file": (
         "decompte.xlsx", spreadsheet(
             ("A102", "Travaux", "m²", 40, 70, "45", 110, "250", "27\u202f500,00"),
             ("TOTAL HT", "", "", "", "", "", "", "", "27\u202f500,00"),
@@ -128,11 +191,14 @@ def test_xlsx_reorders_quantities_by_header_and_normalizes_amount():
         ),
     )})
     assert response.status_code == 200
-    assert response.json() == {"lines": [{**LINE, "amount": "27500.00"}], "issues": []}
+    assert response.json() == {
+        "lines": [{**LINE, "amount": "27500.00"}], "issues": [],
+        "totals": [{"page": None, "amount_ht": "27500.00"}],
+    }
 
 
 def test_xlsx_formula_without_cached_value_requests_review():
-    response = client.post("/extract", files={"file": (
+    response = client.post("/extract", params={"legacy_xlsx": "true"}, files={"file": (
         "decompte.xlsx", spreadsheet(("A102", "Travaux", "m²", 45, 70, 40, 110, 250, "=G3*H3")),
     )})
     result = response.json()
@@ -140,13 +206,15 @@ def test_xlsx_formula_without_cached_value_requests_review():
     assert result["issues"][0]["evidence"] == {"worksheet": "Détail", "row": 3, "line": 1, "fields": ["amount"]}
 
 
-def pdf(native: bool = True):
-    positions = (35, 95, 210, 260, 345, 460, 560, 665, 770)
+def pdf(native: bool = True, rows=None, positions=(35, 95, 210, 260, 345, 460, 560, 665, 770)):
     contents = []
     if native:
-        for y, values in [(550, HEADINGS), (520, LINE.values())]:
+        rows = [HEADINGS, LINE.values()] if rows is None else rows
+        for index, values in enumerate(rows):
+            y = 550 - index * 30
             for x, value in zip(positions, values):
-                contents.append(f"BT /F1 9 Tf {x} {y} Td ({value}) Tj ET".encode("cp1252"))
+                text = str(value).replace("\\", "\\\\").replace("(", r"\(").replace(")", r"\)")
+                contents.append(f"BT /F1 9 Tf {x} {y} Td ({text}) Tj ET".encode("cp1252"))
     stream = b"\n".join(contents)
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -171,10 +239,41 @@ def pdf(native: bool = True):
 def test_pdf_extracts_native_text_by_columns():
     response = client.post("/extract", files={"file": ("decompte.pdf", pdf())})
     assert response.status_code == 200
-    assert response.json() == {"lines": [LINE], "issues": []}
+    assert response.json() == {"lines": [{**LINE, "page": 1}], "issues": []}
 
 
-def test_pdf_without_readable_table_requests_review(monkeypatch):
+def test_pdf_reads_market_quantity_and_cumulative_quantity_in_statement_columns():
+    headings = (
+        "Code", "Désignation", "U", "Qté marché", "PU DH (HT)",
+        "Quantité précédente", "Quantité du mois", "Quantité cumulée", "Montant DH HT",
+    )
+    row = ("E1-1", "Terrassements", "m³", "7 325.00", "65.00", "2535.00", "1677.43", "4212.43", "273807.96")
+    response = client.post("/extract", files={"file": ("decompte.pdf", pdf(rows=[headings, row]))})
+    assert response.status_code == 200
+    assert response.json() == {"lines": [{
+        "code": "E1-1", "designation": "Terrassements", "unit": "m³", "quantity": "7325.00",
+        "previous_quantity": "2535.00", "month_quantity": "1677.43", "cumulative_quantity": "4212.43",
+        "unit_price": "65.00", "amount": "273807.96", "page": 1,
+    }], "issues": []}
+
+
+def test_pdf_reads_footer_totals_outside_the_service_lines():
+    rows = [
+        HEADINGS, LINE.values(),
+        ("", "TOTAL PAGE : 27 500,00 DH", "", "", "", "", "", "", ""),
+        ("", "", "", "", "", "", "TOTAL GÉNÉRAL HT", "", "27 500,00 DH"),
+        ("", "TOTAL TTC", "", "", "", "", "", "", "33 000,00"),
+    ]
+    response = client.post("/extract", files={"file": ("decompte.pdf", pdf(rows=rows))})
+    assert response.status_code == 200
+    assert response.json() == {
+        "lines": [{**LINE, "page": 1}], "issues": [],
+        "totals": [{"page": None, "amount_ht": "27500.00"}, {"page": 1, "amount_ht": "27500.00"}],
+    }
+
+
+def test_pdf_without_readable_table_requests_review(monkeypatch, tmp_path):
+    monkeypatch.setenv("GLM_OCR_MODEL_DIR", str(tmp_path / "sans-modele"))
     monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
     response = client.post("/extract", files={"file": ("decompte.pdf", pdf(native=False))})
     assert response.status_code == 200
@@ -183,7 +282,8 @@ def test_pdf_without_readable_table_requests_review(monkeypatch):
 
 
 @pytest.mark.parametrize(("filename", "status"), [
-    ("decompte.pdf", 422), ("decompte.xlsx", 422), ("decompte.xls", 415),
+    ("decompte.pdf", 422), ("decompte.png", 422), ("decompte.jpeg", 422),
+    ("decompte.xlsx", 415), ("decompte.xls", 415),
 ])
 def test_unreadable_or_unsupported_file(filename, status):
     assert client.post("/extract", files={"file": (filename, b"not a document")}).status_code == status

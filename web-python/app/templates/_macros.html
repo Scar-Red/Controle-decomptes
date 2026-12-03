@@ -1,0 +1,175 @@
+{% set status_names = {
+    'RECU': 'Reçu',
+    'EXTRACTION_EN_COURS': 'Extraction en cours',
+    'EXTRACTION_ECHOUEE': 'Extraction échouée',
+    'A_CONTROLER': 'À contrôler',
+    'A_CORRIGER': 'À corriger',
+    'BLOQUE': 'Bloqué',
+    'EN_ALERTE': 'En alerte',
+    'CONFORME': 'Conforme',
+    'VALIDE': 'Validé',
+    'REJETE': 'Rejeté',
+    'EN_ATTENTE': 'En attente'
+} %}
+{% set status_tones = {
+    'EXTRACTION_EN_COURS': 'info',
+    'EXTRACTION_ECHOUEE': 'danger',
+    'A_CONTROLER': 'info',
+    'A_CORRIGER': 'warning',
+    'BLOQUE': 'danger',
+    'EN_ALERTE': 'warning',
+    'CONFORME': 'success',
+    'VALIDE': 'success',
+    'REJETE': 'danger',
+    'EN_ATTENTE': 'info'
+} %}
+{% set severity_names = {
+    'BLOCAGE': 'Blocage',
+    'ERREUR': 'Erreur de code',
+    'ECART': 'Écart de calcul',
+    'ALERTE': 'Alerte',
+    'REVUE': 'Revue manuelle'
+} %}
+{% set severity_tones = {
+    'BLOCAGE': 'danger',
+    'ERREUR': 'error',
+    'ECART': 'variance',
+    'ALERTE': 'warning',
+    'REVUE': 'info'
+} %}
+{% set severity_order = ['BLOCAGE', 'ERREUR', 'ECART', 'ALERTE', 'REVUE'] %}
+
+{% macro token(value) -%}
+<input type="hidden" name="csrf_token" value="{{ value|default('') }}">
+{%- endmacro %}
+
+{% macro messages(notice, errors) -%}
+{% if notice %}
+<div class="alert" data-tone="success" role="status">{{ notice }}</div>
+{% endif %}
+{% if errors %}
+<div class="alert" data-tone="danger" role="alert">
+    <strong>Vérifiez les informations saisies.</strong>
+</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro field_error(errors, name, dom_id=none) -%}
+{% set value = errors.get(name) %}
+{% if value %}
+<p class="field-error" id="{{ dom_id or name }}-error">{{ value if value is string else value|join(' ') }}</p>
+{% endif %}
+{%- endmacro %}
+
+{% macro field_state(errors, name, dom_id=none) -%}
+{% if errors.get(name) %}aria-invalid="true" aria-describedby="{{ dom_id or name }}-error"{% endif %}
+{%- endmacro %}
+
+{% macro role_name(role) -%}
+{{ {'bureau_ordre': 'Bureau d’ordre', 'direction': 'Direction marché'}.get(role, '') }}
+{%- endmacro %}
+
+{% macro bureau_select(accounts, errors, selected='') -%}
+<div class="field">
+    <label for="bureau_id">Agent du Bureau d’ordre</label>
+    <select id="bureau_id" name="bureau_id" class="input" {{ field_state(errors, 'bureau_id') }} required>
+        <option value="">Sélectionner un agent</option>
+        {% for account in accounts %}
+        <option value="{{ account.id }}" {% if selected == account.id|string %}selected{% endif %}>{{ account.name }} · {{ account.email }}</option>
+        {% endfor %}
+    </select>
+    {{ field_error(errors, 'bureau_id') }}
+</div>
+{%- endmacro %}
+
+{% macro status_label(status) -%}{{ status_names.get(status, status) }}{%- endmacro %}
+{% macro badge(status) -%}
+<span class="badge" data-tone="{{ status_tones.get(status, '') }}">{{ status_label(status) }}</span>
+{%- endmacro %}
+{% macro severity_badge(severity) -%}
+<span class="badge" data-tone="{{ severity_tones.get(severity, '') }}">{{ severity_names.get(severity, severity) }}</span>
+{%- endmacro %}
+
+{% macro row_tone(findings, checked=false) -%}
+{%- set state = namespace(severity='') -%}
+{%- for severity in severity_order -%}
+    {%- if not state.severity and severity in findings|map(attribute='severity')|list -%}
+        {%- set state.severity = severity -%}
+    {%- endif -%}
+{%- endfor -%}
+{{- severity_tones.get(state.severity, 'success' if checked and not findings else '') -}}
+{%- endmacro %}
+
+{% macro decimal(value) -%}
+{{ value|string|replace('.', ',') if value is defined and value is not none and value != '' else '—' }}
+{%- endmacro %}
+
+{% macro date(value, include_time=false) -%}
+{%- if value -%}
+    {%- set iso = value|string -%}
+    {%- if iso|length >= 10 and iso[4] == '-' and iso[7] == '-' -%}
+        {{ iso[8:10] }}/{{ iso[5:7] }}/{{ iso[:4] }}{% if include_time and iso|length >= 16 %} à {{ iso[11:16] }}{% endif %}
+    {%- else -%}{{ iso }}{%- endif -%}
+{%- else -%}—{%- endif -%}
+{%- endmacro %}
+
+{% macro period(value) -%}
+{%- if value -%}
+    {%- set iso = value|string -%}
+    {%- set months = {'01':'Janvier','02':'Février','03':'Mars','04':'Avril','05':'Mai','06':'Juin','07':'Juillet','08':'Août','09':'Septembre','10':'Octobre','11':'Novembre','12':'Décembre'} -%}
+    {{ months.get(iso[5:7], '') ~ ' ' ~ iso[:4] if iso[5:7] in months else iso }}
+{%- else -%}—{%- endif -%}
+{%- endmacro %}
+
+{% macro input(name, label, errors, values, type='text', required=false, maxlength=none, autocomplete=none, mode=none, accept=none, dom_id=none) -%}
+<div class="field">
+    <label for="{{ dom_id or name }}">{{ label }}</label>
+    <input
+        id="{{ dom_id or name }}" name="{{ name }}" type="{{ type }}" class="input"
+        {% if type not in ['password','file'] %}value="{{ values.get(name, '') or '' }}"{% endif %}
+        {% if maxlength %}maxlength="{{ maxlength }}"{% endif %}
+        {% if autocomplete %}autocomplete="{{ autocomplete }}"{% endif %}
+        {% if mode %}inputmode="{{ mode }}"{% endif %}
+        {% if accept %}accept="{{ accept }}"{% endif %}
+        {% if required %}required{% endif %} {{ field_state(errors, name, dom_id) }}
+    >
+    {{ field_error(errors, name, dom_id) }}
+</div>
+{%- endmacro %}
+
+{% macro statement_table(statements) -%}
+{% if statements %}
+<div class="desktop-table table-scroll" tabindex="0" role="region" aria-label="Liste des décomptes">
+    <table>
+        <caption class="sr-only">Liste des décomptes</caption>
+        <thead><tr><th scope="col">Marché et document</th><th scope="col">Période</th><th scope="col">Statut</th><th scope="col">Dépôt</th></tr></thead>
+        <tbody>
+        {% for item in statements %}
+        <tr>
+            <th scope="row">
+                <a class="link" href="/decomptes/{{ item.id }}">{{ item.marche.reference }} · V{{ item.version }}</a>
+                <p class="note wrap">{{ item.file_name }}</p>
+            </th>
+            <td class="number">{{ period(item.period) }}</td>
+            <td>{{ badge(item.status) }}</td>
+            <td>{{ date(item.created_at) }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+<ul class="list-clean divided mobile-list">
+    {% for item in statements %}
+    <li>
+        <a href="/decomptes/{{ item.id }}" class="item-link">
+            <span><strong class="link">{{ item.marche.reference }} · V{{ item.version }}</strong>
+                <span class="note">{{ item.file_name }}</span></span>
+            <span class="item-meta">{{ badge(item.status) }}<small>{{ period(item.period) }}</small></span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% else %}
+<p class="empty">Aucun décompte à afficher.</p>
+{% endif %}
+{%- endmacro %}

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% macro error_content(status, message) %}
+<div class="stack">
+    <p class="mono muted">Erreur {{ status }}</p>
+    <h1>{{ {
+        400:'Demande invalide',
+        401:'Connexion requise',
+        403:'Accès refusé',
+        404:'Page introuvable',
+        413:'Fichier trop volumineux',
+        422:'Données à vérifier',
+        429:'Trop de tentatives',
+        500:'Une erreur est survenue',
+        503:'Service indisponible'
+    }.get(status, 'La demande ne peut pas être traitée') }}</h1>
+    {% if message %}<p class="summary">{{ message }}</p>{% endif %}
+</div>
+{% endmacro %}
+{% block title %}Erreur {{ status }} · Contrôle des décomptes{% endblock %}
+{% block anonymous %}
+<section class="panel auth-card stack">
+    {{ error_content(status, message) }}
+    <a class="button" href="/login">Revenir à la connexion</a>
+</section>
+{% endblock %}
+{% block content %}
+<section class="panel panel-body stack">
+    {{ error_content(status, message) }}
+    <a class="button" href="/dashboard">Retour au tableau de bord</a>
+</section>
+{% endblock %}

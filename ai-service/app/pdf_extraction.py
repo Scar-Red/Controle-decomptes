@@ -3,28 +3,41 @@ import os
 import shutil
 import subprocess
 from bisect import bisect_right
+from collections.abc import Callable, Iterator
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO, StringIO
 from threading import Lock
 from time import monotonic
 
 import pypdfium2 as pdfium
+from PIL import Image, ImageOps
 
 from .extraction import (
     ALIASES,
     DocumentReadError,
-    add_line,
+    cell_table_rows,
+    extract_totals,
     is_table_header,
     label,
     review_issue,
+    statement_rows,
 )
+from .glm_ocr import GLM_HEADER_ALIASES, GlmOcr, GlmOcrError
 from .schemas import ExtractionResult
 
 
 MAX_PAGES = 50
 MAX_CHARACTERS_PER_PAGE = 40000
-MAX_OCR_SECONDS = 20
+TESSERACT_SECONDS = 20
+GLM_DOCUMENT_SECONDS = 150
+GLM_PAGE_SECONDS = 60
+GLM_IMAGE_SECONDS = 160
+GLM_PREVIEW_SECONDS = 600
+GLM_IMAGE_PREVIEW_WITH_FALLBACK_SECONDS = 60
+MAX_IMAGE_PIXELS = 32_000_000
+MAX_RENDER_EDGE = 2500
+IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
 PDFIUM_LOCK = Lock()
 
 
@@ -34,6 +47,12 @@ class Word:
     x: float
     y: float
     right: float
+
+
+@dataclass
+class PageRows:
+    words: list[list[Word]] = field(default_factory=list)
+    cells: list[list[str]] | None = None
 
 
 def group_rows(tokens: list[Word], tolerance: float = 3.0) -> list[list[Word]]:
@@ -79,24 +98,36 @@ def native_rows(page: pdfium.PdfPage) -> list[list[Word]]:
     return word_rows
 
 
-def ocr_rows(page: pdfium.PdfPage, executable: str, seconds: float) -> list[list[Word]]:
+def render_page(page: pdfium.PdfPage) -> tuple[bytes, float]:
     buffer = BytesIO()
     width, height = page.get_size()
-    scale = min(2.5, 2500 / max(width, height))
+    scale = min(2.5, MAX_RENDER_EDGE / max(width, height))
     with closing(page.render(scale=scale)) as bitmap:
         with bitmap.to_pil() as image:
             image.save(buffer, format="PNG")
+    return buffer.getvalue(), scale
+
+
+def ocr_rows(image: bytes, scale: float, executable: str, seconds: float) -> list[list[Word]]:
     command = [executable, "stdin", "stdout", "-l", os.environ.get("OCR_LANGUAGE", "fra"), "--psm", "11", "tsv"]
-    output = subprocess.run(command, input=buffer.getvalue(), capture_output=True, timeout=seconds, check=True)
+    output = subprocess.run(command, input=image, capture_output=True, timeout=seconds, check=True)
 
     words = []
     for row in csv.DictReader(StringIO(output.stdout.decode("utf-8")), delimiter="\t"):
-        if row["level"] != "5" or not row["text"].strip():
+        value = row["text"].strip()
+        if row["level"] != "5" or value in ("", "|", "│"):
             continue
         x = int(row["left"])
         y = int(row["top"]) + int(row["height"]) / 2
-        words.append(Word(row["text"], x / scale, y / scale, (x + int(row["width"])) / scale))
+        words.append(Word(value, x / scale, y / scale, (x + int(row["width"])) / scale))
     return group_rows(words, tolerance=4.0)
+
+
+def try_ocr_rows(image: bytes, scale: float, executable: str, seconds: float) -> list[list[Word]]:
+    try:
+        return ocr_rows(image, scale, executable, seconds)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return []
 
 
 def header_columns(words: list[Word]) -> list[tuple[str, float, float]]:
@@ -114,12 +145,14 @@ def header_columns(words: list[Word]) -> list[tuple[str, float, float]]:
     return columns
 
 
-def read_table(result: ExtractionResult, rows: list[list[Word]], page_number: int) -> bool:
+def word_table_rows(
+    rows: list[list[Word]], has_header: Callable[[dict[str, int | None]], bool],
+) -> Iterator[tuple[int, dict[str, str | None]]]:
     columns: list[tuple[str, float, float]] = []
     for row_number, words in enumerate(rows, start=1):
         candidate = header_columns(words)
         header = {field: index for index, (field, _, _) in enumerate(candidate)}
-        if is_table_header(header):
+        if has_header(header):
             columns = candidate
         elif columns:
             boundaries = [
@@ -133,43 +166,174 @@ def read_table(result: ExtractionResult, rows: list[list[Word]], page_number: in
             for (field, _, _), cell in zip(columns, cells):
                 # Duplicate column headings make all values for that field uncertain.
                 values[field] = None if field in values else " ".join(cell)
-            add_line(result, values, {"page": page_number, "row": row_number})
-    return bool(columns)
+            yield row_number, values
 
 
-def extract_pdf(content: bytes) -> ExtractionResult:
-    result = ExtractionResult(lines=[], issues=[])
+def table_rows(
+    rows: PageRows, has_header: Callable[[dict[str, int | None]], bool] = is_table_header,
+) -> Iterator[tuple[int, dict[str, object]]]:
+    if rows.cells is None:
+        yield from word_table_rows(rows.words, has_header)
+        return
+    yield from cell_table_rows(rows.cells, has_header, aliases=GLM_HEADER_ALIASES)
+
+
+def normalize_image(content: bytes, extension: str) -> bytes:
+    try:
+        with Image.open(BytesIO(content), formats=[IMAGE_FORMATS[extension]]) as original:
+            if original.width * original.height > MAX_IMAGE_PIXELS:
+                raise DocumentReadError("L’image ne peut pas dépasser 32 mégapixels.")
+            if getattr(original, "n_frames", 1) != 1:
+                raise DocumentReadError("Sélectionnez une image fixe.")
+            original.draft("RGB", (MAX_RENDER_EDGE, MAX_RENDER_EDGE))
+            ImageOps.exif_transpose(original, in_place=True)
+            original.thumbnail((MAX_RENDER_EDGE, MAX_RENDER_EDGE))
+            with original.convert("RGBA") as foreground, Image.new("RGB", original.size, "white") as page:
+                page.paste(foreground, mask=foreground.getchannel("A"))
+                output = BytesIO()
+                page.save(output, format="PNG")
+                return output.getvalue()
+    except DocumentReadError:
+        raise
+    except Image.DecompressionBombError as error:
+        raise DocumentReadError("L’image ne peut pas dépasser 32 mégapixels.") from error
+    except (OSError, SyntaxError, ValueError) as error:
+        raise DocumentReadError("L’image est illisible ou son contenu ne correspond pas à son format.") from error
+
+
+def image_fallback_text(content: bytes, extension: str) -> str:
     executable = shutil.which("tesseract")
-    deadline = monotonic() + MAX_OCR_SECONDS
-    # PDFium is not thread-safe, even when operations involve separate documents.
-    with PDFIUM_LOCK:
+    if executable is None:
+        return ""
+    try:
+        image = normalize_image(content, extension)
+    except DocumentReadError:
+        return ""
+    rows = try_ocr_rows(image, 1.0, executable, TESSERACT_SECONDS)
+    return "\n".join(" ".join(word.text for word in row) for row in rows)[:MAX_CHARACTERS_PER_PAGE].strip()
+
+
+class ScanOcr:
+    def __init__(
+        self, usable: Callable[[PageRows], bool], *, table: bool, force_glm: bool,
+        single_image: bool = False, preview_seconds: int = GLM_PREVIEW_SECONDS,
+    ):
+        self.usable = usable
+        self.table = table
+        self.force_glm = force_glm
+        self.executable = None if force_glm else shutil.which("tesseract")
+        self.tesseract_budget = TESSERACT_SECONDS
+        if force_glm:
+            document_seconds = self.page_seconds = preview_seconds
+        elif single_image:
+            document_seconds = self.page_seconds = GLM_IMAGE_SECONDS
+        else:
+            document_seconds, self.page_seconds = GLM_DOCUMENT_SECONDS, GLM_PAGE_SECONDS
+        self.glm_deadline = monotonic() + document_seconds
+        self.glm: GlmOcr | None = None
+        self.checked_model = False
+
+    def read(
+        self, page_number: int, native: PageRows, render: Callable[[], tuple[bytes, float]],
+    ) -> tuple[int, PageRows, str | None]:
+        if not self.checked_model:
+            self.glm = GlmOcr.connect()
+            self.checked_model = True
+        if self.force_glm and self.glm is None:
+            raise GlmOcrError("GLM-OCR est indisponible. Vérifiez les poids Hugging Face installés localement.", 503)
+        remaining = min(self.glm_deadline - monotonic(), self.page_seconds) if self.glm else 0
+        if self.force_glm and remaining <= 0:
+            raise GlmOcrError(f"Le délai OCR du document est dépassé avant la page {page_number}.", 504)
+        if remaining <= 0 and (not self.executable or self.tesseract_budget <= 0):
+            return page_number, native, None
+
+        image, scale = render()
+        remaining = min(remaining, self.glm_deadline - monotonic())
+        if self.force_glm and remaining <= 0:
+            raise GlmOcrError(f"Le délai OCR du document est dépassé avant la page {page_number}.", 504)
+        if self.glm is not None and remaining > 0:
+            cells = self.glm.read(image, table=self.table, timeout=remaining, required=self.force_glm)
+            primary = PageRows(cells=cells)
+            if self.force_glm or (cells and self.usable(primary)):
+                return page_number, primary, "GLM-OCR"
+        if self.executable and self.tesseract_budget > 0:
+            start = monotonic()
+            fallback = PageRows(words=try_ocr_rows(image, scale, self.executable, self.tesseract_budget))
+            self.tesseract_budget -= monotonic() - start
+            if fallback.words and (self.usable(fallback) or sum(map(len, fallback.words)) > sum(map(len, native.words))):
+                return page_number, fallback, "Tesseract"
+        return page_number, native, None
+
+
+def document_pages(
+    content: bytes, extension: str, usable: Callable[[PageRows], bool], *, table: bool = True,
+    force_glm: bool = False, preview_seconds: int = GLM_PREVIEW_SECONDS,
+) -> Iterator[tuple[int, PageRows, str | None]]:
+    if extension in IMAGE_FORMATS:
+        ocr = ScanOcr(usable, table=table, force_glm=force_glm, single_image=True, preview_seconds=preview_seconds)
+        image = normalize_image(content, extension)
+        yield ocr.read(1, PageRows(), lambda: (image, 1.0))
+    else:
+        yield from pdf_pages(content, usable, table=table, force_glm=force_glm)
+
+
+def pdf_pages(
+    content: bytes, usable: Callable[[PageRows], bool], *, table: bool, force_glm: bool,
+) -> Iterator[tuple[int, PageRows, str | None]]:
+    ocr = ScanOcr(usable, table=table, force_glm=force_glm)
+    try:
+        # Serialize PDFium calls without holding the lock during OCR inference.
+        with PDFIUM_LOCK:
+            document = pdfium.PdfDocument(content)
         try:
-            with pdfium.PdfDocument(content) as document:
-                if len(document) > MAX_PAGES:
-                    raise DocumentReadError(f"Le document PDF dépasse la limite de {MAX_PAGES} pages.")
-                for index in range(len(document)):
-                    page_number = index + 1
-                    with closing(document[index]) as page:
-                        if read_table(result, native_rows(page), page_number):
-                            continue
-                        remaining = deadline - monotonic()
-                        if executable and remaining > 0:
-                            try:
-                                rows = ocr_rows(page, executable, remaining)
-                            except (OSError, ValueError, subprocess.SubprocessError):
-                                rows = []
-                            if read_table(result, rows, page_number):
-                                result.issues.append(review_issue(
-                                    "Les valeurs lues par OCR sur cette page doivent être confirmées.",
-                                    {"page": page_number},
-                                ))
-                                continue
-                        result.issues.append(review_issue(
-                            "Aucun tableau reconnu sur cette page. Vérifiez le document et complétez la saisie.",
-                            {"page": page_number},
-                        ))
-        except (pdfium.PdfiumError, OSError) as error:
-            raise DocumentReadError("Le PDF est illisible, chiffré ou endommagé.") from error
+            with PDFIUM_LOCK:
+                page_count = len(document)
+            if page_count > MAX_PAGES:
+                raise DocumentReadError(f"Le document PDF dépasse la limite de {MAX_PAGES} pages.")
+            for index in range(page_count):
+                page_number = index + 1
+                native = PageRows()
+                if not force_glm:
+                    with PDFIUM_LOCK, closing(document[index]) as page:
+                        native.words = native_rows(page)
+                    if usable(native):
+                        yield page_number, native, None
+                        continue
+
+                def render():
+                    with PDFIUM_LOCK, closing(document[index]) as page:
+                        return render_page(page)
+
+                yield ocr.read(page_number, native, render)
+        finally:
+            with PDFIUM_LOCK:
+                document.close()
+    except (pdfium.PdfiumError, OSError) as error:
+        raise DocumentReadError("Le PDF est illisible, chiffré ou endommagé.") from error
+
+
+def extract_statement(
+    content: bytes, extension: str, *, force_glm: bool = False,
+    preview_seconds: int = GLM_PREVIEW_SECONDS,
+) -> ExtractionResult:
+    result = ExtractionResult(lines=[], issues=[])
+    footers = []
+    for page_number, rows, used_ocr in document_pages(
+        content, extension, lambda rows: any(table_rows(rows)), force_glm=force_glm, preview_seconds=preview_seconds,
+    ):
+        previous_count = len(result.lines)
+        footers.extend(statement_rows(result, table_rows(rows), {"page": page_number}))
+        if used_ocr:
+            result.issues.append(review_issue(
+                f"Les valeurs lues par {used_ocr} sur cette page doivent être confirmées.",
+                {"page": page_number, "ocr": used_ocr},
+            ))
+        if previous_count == len(result.lines):
+            result.issues.append(review_issue(
+                "Aucun tableau reconnu sur cette page. Vérifiez le document et complétez la saisie.",
+                {"page": page_number},
+            ))
     if not result.lines and not result.issues:
-        result.issues.append(review_issue("Aucune ligne de décompte n’a été reconnue dans le PDF.", {}))
+        result.issues.append(review_issue("Aucune ligne de décompte n’a été reconnue dans le document.", {}))
+    result.totals = extract_totals(footers)
     return result

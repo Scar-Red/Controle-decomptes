@@ -1,0 +1,9 @@
+services:
+  ai:
+    image: controle-decomptes-ai-cuda:local
+    build:
+      args:
+        OCR_BACKEND: cuda
+    gpus: all
+    environment:
+      GLM_OCR_DEVICE: cuda

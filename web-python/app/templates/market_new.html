@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Nouveau marché · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set value = values or {} %}
+<header class="page-heading">
+    <h1>Nouveau marché</h1>
+</header>
+<form action="/marches" method="post" enctype="multipart/form-data" class="panel">
+    {{ ui.token(csrf_token) }}
+    <div class="panel-body fields">
+        {{ ui.input('reference', 'Référence', validation, value, required=true, maxlength=64) }}
+        {{ ui.input('name', 'Intitulé du marché', validation, value, required=true, maxlength=255) }}
+        {{ ui.input('client', 'Client', validation, value, required=true, maxlength=255) }}
+        {{ ui.input('prestataire', 'Prestataire', validation, value, required=true, maxlength=255) }}
+        {{ ui.input('starts_on', 'Date de démarrage', validation, value, 'date', true) }}
+        {{ ui.input('due_on', 'Date d’échéance', validation, value, 'date', true) }}
+        {{ ui.input('amount_ht', 'Montant HT du marché', validation, value, required=true, mode='decimal') }}
+        {{ ui.bureau_select(bureaus, validation, value.get('bureau_id')) }}
+        {% if not bureaus %}<p class="note field-wide">Aucun compte du Bureau d’ordre n’est disponible pour l’affectation.</p>{% endif %}
+        {{ ui.input('file', 'Bordereau de prix de l’appel d’offres', validation, value, 'file', true, accept=document_accept) }}
+        <p class="note field-wide">{{ document_formats }} · 20 Mio maximum. Le bordereau s’applique à la date de démarrage.</p>
+    </div>
+    <footer class="panel-foot action-list">
+        <button class="button" type="submit"{% if not bureaus %} disabled{% endif %}>Créer et affecter le marché</button>
+        <a href="/marches" class="button secondary">Annuler</a>
+    </footer>
+</form>
+{% endblock %}

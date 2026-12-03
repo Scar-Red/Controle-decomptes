@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Marchés · Contrôle des décomptes{% endblock %}
+{% block content %}
+<header class="page-heading">
+    <h1 id="markets-title">Marchés</h1>
+    {% if can_create %}<a class="button" href="/marches/creer">Nouveau marché</a>{% endif %}
+</header>
+
+<section class="panel" aria-labelledby="markets-title">
+    <header class="panel-head">
+        <form role="search" class="filter-bar" action="/marches" method="get">
+            <div class="field">
+                <label for="q" class="sr-only">Référence ou nom du marché</label>
+                <input class="input" id="q" name="q" type="search" placeholder="Référence ou nom" maxlength="255" value="{{ q or '' }}">
+            </div>
+            <button class="button secondary" type="submit">Rechercher</button>
+            {% if q %}<a class="button secondary" href="/marches">Effacer</a>{% endif %}
+        </form>
+    </header>
+    {% if markets %}
+    <div class="table-scroll" role="region" tabindex="0" aria-label="Marchés">
+        <table>
+            <caption class="sr-only">Marchés accessibles</caption>
+            <thead><tr><th scope="col">Référence</th><th scope="col">Marché</th></tr></thead>
+            <tbody>
+                {% for market in markets %}
+                <tr>
+                    <td class="mono">{{ market.reference }}</td>
+                    <th scope="row" class="wrap"><a class="link" href="/marches/{{ market.id }}">{{ market.name }}</a></th>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty">{{ 'Aucun marché ne correspond à la recherche.' if q else 'Aucun marché accessible.' }}</p>
+    {% endif %}
+</section>
+{% endblock %}

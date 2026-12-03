@@ -1,0 +1,91 @@
+{% import "_macros.html" as ui %}
+
+{% macro finding_values(finding) -%}
+{% if finding.observed is defined and finding.observed is not none or finding.expected is defined and finding.expected is not none %}
+<dl class="definition-grid finding-note">
+    {% if finding.observed is defined and finding.observed is not none %}
+    <div><dt>Observé</dt><dd>{{ ui.decimal(finding.observed) }}</dd></div>
+    {% endif %}
+    {% if finding.expected is defined and finding.expected is not none %}
+    <div><dt>Attendu</dt><dd>{{ ui.decimal(finding.expected) }}</dd></div>
+    {% endif %}
+</dl>
+{% endif %}
+{%- endmacro %}
+
+{% macro inline_findings(findings, field_labels, checked=false) -%}
+{% if findings %}
+<ul class="findings">
+    {% for item in findings %}
+    <li>
+        <div class="action-list">
+            {{ ui.severity_badge(item.severity) }}
+            {% if item.rule %}<span class="mono muted">{{ item.rule }}</span>{% endif %}
+        </div>
+        <p class="finding-note">{{ item.message|default('Donnée à vérifier dans le document original.',true) }}</p>
+        {{ finding_values(item) }}
+        {{ evidence(item, field_labels) }}
+    </li>
+    {% endfor %}
+</ul>
+{% else %}
+<span class="muted" aria-label="{{ 'Sans écart' if checked else 'Contrôle en attente' }}">—</span>
+{% endif %}
+{%- endmacro %}
+
+{% macro evidence(item, field_labels) -%}
+{% set source = item.evidence|default(none) %}
+{% if source %}
+<details>
+    <summary>Détail de la preuve</summary>
+    <div class="details-body stack">
+        <dl class="definition-grid">
+            {% for key, label in [('line','Ligne du décompte'),('page','Page'),('worksheet','Feuille'),('row','Ligne source'),('difference','Écart')] %}
+            {% if source[key] is defined and source[key] is not none %}
+            <div><dt>{{ label }}</dt><dd>{{ ui.decimal(source[key]) }}</dd></div>
+            {% endif %}
+            {% endfor %}
+        </dl>
+        {% if source.fields %}
+        <p class="note">Champs à vérifier
+            {% for field in source.fields -%}
+                <strong>{{ field_labels.get(field, field) }}</strong>{{ ',' if not loop.last else '.' }}
+            {% endfor %}
+        </p>
+        {% endif %}
+        {% if source.previous_statement is defined %}
+        {% set previous = source.previous_statement %}
+        {% if previous %}
+        <dl class="definition-grid">
+            <div><dt>Décompte précédent validé</dt><dd>{{ previous.source }}</dd></div>
+            {% if previous.cumulative_quantity is not none %}
+            <div><dt>Quantité cumulée</dt><dd>{{ ui.decimal(previous.cumulative_quantity) }}</dd></div>
+            {% endif %}
+        </dl>
+        {% if not previous.code_present %}
+        <p class="note">Ce code est absent du décompte précédent. La quantité précédente attendue est zéro.</p>
+        {% endif %}
+        {% else %}
+        <p class="note">Aucun décompte antérieur validé. La quantité précédente attendue est zéro.</p>
+        {% endif %}
+        {% elif source.history is defined %}
+        {% if source.history %}
+        <div class="table-scroll" role="region" tabindex="0" aria-label="Quantités retenues dans l’historique">
+            <table>
+                <caption class="sr-only">Quantités retenues dans l’historique</caption>
+                <thead><tr><th scope="col">Décompte antérieur</th><th scope="col" class="right">Quantité</th></tr></thead>
+                <tbody>
+                {% for entry in source.history %}
+                <tr><th scope="row">{{ entry.source }}</th><td class="right number">{{ ui.decimal(entry.quantity) }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="note">Aucun décompte antérieur retenu.</p>
+        {% endif %}
+        {% endif %}
+    </div>
+</details>
+{% endif %}
+{%- endmacro %}
