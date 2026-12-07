@@ -43,21 +43,21 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         bureau_id = bureau.id
         other_bureau_id = db.scalar(select(User.id).where(User.email == "autre@example.test"))
 
-    board_png = image_bytes("PNG")
+    board_xlsx = b"PK\x03\x04classeur transmis au service"
 
     def read_board(request):
         if request.url.path == "/check":
             payload = json.loads(request.read())
             assert payload["totals"] == [{"page": None, "amount_ht": "250"}, {"page": 1, "amount_ht": "250"}]
             assert payload["lines"][0]["page"] == 1
+            assert payload["contract"] == [{"code": "A102", "unit": None, "quantity": "1.000000", "unit_price": "250.000000"}]
             return httpx.Response(200, json={"status": "CONFORME", "anomalies": []})
         assert request.url.path == "/extract-board"
         body = request.read()
-        assert board_png in body
+        assert board_xlsx in body
         return httpx.Response(200, json={
-            "lines": [dict(code="A102", designation="Terrassement", unit="m3", unit_price="250")],
-            "issues": ["Prix illisible."] if b'filename="illisible.png"' in body else [],
-            "ocr_pages": [1],
+            "lines": [dict(code="A102", quantity="1", unit_price="250")],
+            "issues": ["Prix illisible."] if b'filename="illisible.xlsx"' in body else [],
         })
 
     client_type = httpx.Client
@@ -72,7 +72,7 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         }).status_code == 303
         form = client.get("/marches/creer")
         assert form.status_code == 200
-        assert 'accept=".pdf,.jpg,.jpeg,.png"' in form.text
+        assert 'accept=".xlsx"' in form.text
         assert "Créer et affecter le marché" in form.text
         market_fields = {
             "csrf_token": csrf(form), "reference": "TEST-01", "name": "Marché fictif",
@@ -81,41 +81,53 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         }
         for invalid_bureau in ("", "999999"):
             unassigned = client.post(
-                "/marches", data={**market_fields, "bureau_id": invalid_bureau}, files={"file": ("bordereau.png", board_png)},
+                "/marches", data={**market_fields, "bureau_id": invalid_bureau}, files={"file": ("bordereau.xlsx", board_xlsx)},
             )
             assert unassigned.status_code == 422
             assert "Choisissez un compte du Bureau d’ordre." in unassigned.text
-        incomplete = client.post("/marches", data=market_fields, files={"file": ("illisible.png", board_png)})
+        bad_type = client.post("/marches", data=market_fields, files={"file": ("bordereau.png", image_bytes("PNG"))})
+        assert bad_type.status_code == 422
+        assert "Sélectionnez un bordereau Excel au format .xlsx." in bad_type.text
+        incomplete = client.post("/marches", data=market_fields, files={"file": ("illisible.xlsx", board_xlsx)})
         assert incomplete.status_code == 422
         assert incomplete.text.count("Prix illisible.") == 1
-        created = client.post("/marches", data=market_fields, files={"file": ("bordereau.png", board_png)})
+        created = client.post("/marches", data=market_fields, files={"file": ("bordereau.xlsx", board_xlsx)})
         assert created.status_code == 303
         with SessionLocal() as db:
             market = db.scalar(select(Marche))
             market_id = market.id
             version_id = market.versions[0].id
+            assert market.versions[0].lines[0].quantity == Decimal("1")
+            assert market.versions[0].lines[0].designation == market.versions[0].lines[0].unit == ""
             assert market.amount_ht == Decimal("1250.50")
         market_url = f"/marches/{market_id}"
         market_page = client.get(market_url)
         assert market_page.status_code == 200
-        assert "Vérifiez les lignes lues par OCR" in market_page.text
-        assert client.get(f"{market_url}/bordereaux/{version_id}/original").content == board_png
-        assert client.get("/decomptes?marche_id=").status_code == 200
+        assert "Quantité contractuelle" in market_page.text
+        assert "Décomptes du marché" not in market_page.text
+        assert 'href="/decomptes"' not in market_page.text
+        assert 'href="/tests/extraction"' not in market_page.text
+        assert client.get(f"{market_url}/bordereaux/{version_id}/original").content == board_xlsx
+        assert client.get("/decomptes?marche_id=").status_code == 403
         assert client.get("/decomptes/999999999999999999999").status_code == 422
         assert client.get("/decomptes/dossier-invalide").headers["Content-Type"].startswith("text/html")
 
         start = client.get(f"/dashboard?marche_id={market_id}")
-        assert "Commencer le traitement" not in start.text
+        assert (start.status_code, start.headers["location"]) == (303, "/marches")
         assert client.post("/decomptes/traiter", data={
-            "csrf_token": csrf(start), "marche_id": market_id, "period_1": "2026-11",
+            "csrf_token": csrf(market_page), "marche_id": market_id, "period_1": "2026-11",
         }).status_code == 403
-        assert client.post("/logout", data={"csrf_token": csrf(start)}).status_code == 303
+        assert client.post("/logout", data={"csrf_token": csrf(market_page)}).status_code == 303
         assert client.post("/login", data={
             "email": "bureau@example.test", "password": password, "csrf_token": csrf(client.get("/login")),
         }).status_code == 303
         assert client.get("/marches/creer").status_code == 403
         start = client.get(f"/dashboard?marche_id={market_id}")
         assert "Commencer le traitement" in start.text
+        assert 'href="/marches/creer"' not in start.text
+        bureau_market = client.get(market_url)
+        assert "Quantité contractuelle" in bureau_market.text
+        assert "Attribuer l’accès" not in bureau_market.text
         rejected = client.post("/decomptes/traiter", data={
             "csrf_token": csrf(start), "marche_id": market_id, "period_1": "2026-11",
         }, files={"decompte_1": ("novembre.xlsx", b"PK\x03\x04ancien-format")})
@@ -163,7 +175,7 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         })
         assert corrected.status_code == 303
         detail = client.get(url)
-        assert "1. Prix du bordereau" in detail.text
+        assert "1. Quantité et prix HT du bordereau" in detail.text
         assert "2. Quantités et montant HT" in detail.text
         assert "3. Totaux HT et facture" in detail.text
         assert "Somme des montants HT des lignes" in detail.text
@@ -178,14 +190,15 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
             "email": "direction@example.test", "password": password, "csrf_token": csrf(login),
         }).status_code == 303
         detail = client.get(url)
-        assert detail.status_code == 200
-        assert "Consultation du contrôle effectué par le Bureau d’ordre." in detail.text
-        assert "Vérifier ou corriger les lignes et les totaux" not in detail.text
+        assert detail.status_code == 403
+        assert client.get(f"{url}/original").status_code == 403
+        assert client.get("/tests/extraction").status_code == 403
+        token = csrf(client.get(market_url))
         for action in ("lignes", "decision", "extraire", "facture", "facture/verifier"):
-            assert client.post(f"{url}/{action}", data={"csrf_token": csrf(detail), "decision": "valider"}).status_code == 403
-        assert client.post("/tests/extraction", data={"csrf_token": csrf(detail), "profile": "decompte"}).status_code == 403
+            assert client.post(f"{url}/{action}", data={"csrf_token": token, "decision": "valider"}).status_code == 403
+        assert client.post("/tests/extraction", data={"csrf_token": token, "profile": "decompte"}).status_code == 403
 
-        assert client.post("/logout", data={"csrf_token": csrf(detail)}).status_code == 303
+        assert client.post("/logout", data={"csrf_token": token}).status_code == 303
         assert client.post("/login", data={
             "email": "autre@example.test", "password": password, "csrf_token": csrf(client.get("/login")),
         }).status_code == 303

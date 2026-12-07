@@ -5,7 +5,6 @@
 {% set chosen = value.get('marche_id', selected_market.id|default(selected_market))|string %}
 <header class="page-heading">
     <h1>Tableau de bord</h1>
-    {% if can_create_market %}<a class="button" href="/marches/creer">Nouveau marché</a>{% endif %}
 </header>
 
 {% if counts is defined and counts %}
@@ -16,7 +15,7 @@
 </div>
 {% endif %}
 
-<div class="{% if can_deposit %}duo dashboard{% else %}stack{% endif %}">
+<div class="duo dashboard">
     <section class="panel" aria-labelledby="recent-title">
         <header class="panel-head">
             <h2 id="recent-title">Décomptes récents</h2>
@@ -24,7 +23,6 @@
         {{ ui.statement_table(statements) }}
     </section>
 
-    {% if can_deposit %}
     <section class="panel deposit-panel" id="depot" aria-labelledby="depot-title">
         <header class="panel-head"><h2 id="depot-title">Nouveau traitement</h2></header>
         {% if markets %}
@@ -62,6 +60,5 @@
         <p class="empty">Aucun marché ne vous est affecté.</p>
         {% endif %}
     </section>
-    {% endif %}
 </div>
 {% endblock %}

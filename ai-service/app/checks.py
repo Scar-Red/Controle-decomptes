@@ -10,6 +10,7 @@ CRITICAL_FIELDS = (
     "cumulative_quantity", "unit_price", "amount",
 )
 STATUS_ORDER: tuple[Severity, ...] = ("BLOCAGE", "REVUE", "ERREUR", "ECART", "ALERTE")
+HT_TOLERANCE = Decimal("100")
 
 
 def normalize_code(value: str | None) -> str:
@@ -72,6 +73,16 @@ def check(request: CheckRequest) -> CheckResult:
                     anomalies, line.code, "RM-03", "BLOCAGE", line.unit_price, reference.unit_price,
                     "Le prix unitaire HT déclaré diffère du prix négocié.", evidence,
                 )
+                if reference.quantity is None:
+                    anomalies.append(Anomaly(
+                        code=line.code, rule="RM-09", severity="ALERTE", evidence=evidence,
+                        message="Quantité de référence indisponible dans le bordereau associé.",
+                    ))
+                else:
+                    compare(
+                        anomalies, line.code, "RM-09", "BLOCAGE", line.quantity, reference.quantity,
+                        "La quantité du marché déclarée diffère de celle du bordereau.", evidence,
+                    )
 
             if code and line.previous_quantity is not None:
                 totals = previous_totals.get(code, [])
@@ -102,7 +113,10 @@ def check(request: CheckRequest) -> CheckResult:
                         evidence={**evidence, "previous_statement": previous_evidence, "difference": difference},
                     ))
 
-            if line.previous_quantity is not None and line.month_quantity is not None:
+            if (
+                line.previous_quantity is not None and line.month_quantity is not None
+                and line.previous_quantity != line.month_quantity
+            ):
                 compare(
                     anomalies, line.code, "RM-05", "ECART", line.cumulative_quantity,
                     line.previous_quantity + line.month_quantity,
@@ -114,8 +128,8 @@ def check(request: CheckRequest) -> CheckResult:
                 compare(
                     anomalies, line.code, "RM-06", "ECART", line.amount,
                     line.cumulative_quantity * line.unit_price,
-                    "Le montant HT diffère de la quantité cumulée multipliée par le prix déclaré.",
-                    evidence,
+                    "L’écart entre le montant HT et le produit quantité cumulée × prix unitaire dépasse 100 DH.",
+                    evidence, tolerance=HT_TOLERANCE,
                 )
 
         if request.totals is not None:
@@ -157,7 +171,8 @@ def check_totals(anomalies: list[Anomaly], lines: list[Line], totals: list[State
         expected = sum((line.amount for line in relevant if line.amount is not None), Decimal(0))
         compare(
             anomalies, None, "RM-08", "ECART", amounts[0], expected,
-            f"Le total HT {scope} diffère de la somme des montants HT des lignes.", evidence,
+            f"L’écart entre le total HT {scope} et la somme des lignes dépasse 100 DH.",
+            evidence, tolerance=HT_TOLERANCE,
         )
 
 
@@ -170,8 +185,12 @@ def compare(
     expected: Decimal,
     message: str,
     evidence: dict,
+    *,
+    tolerance: Decimal = Decimal(0),
 ) -> None:
-    if observed is not None and observed != expected:
+    if observed is not None and abs(observed - expected) > tolerance:
+        if tolerance:
+            evidence = {**evidence, "difference": decimal_text(observed - expected), "tolerance": decimal_text(tolerance)}
         anomalies.append(Anomaly(
             code=code, rule=rule, severity=severity,
             observed=decimal_text(observed), expected=decimal_text(expected),

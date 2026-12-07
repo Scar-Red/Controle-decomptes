@@ -17,8 +17,8 @@
         {{ ui.input('amount_ht', 'Montant HT du marché', validation, value, required=true, mode='decimal') }}
         {{ ui.bureau_select(bureaus, validation, value.get('bureau_id')) }}
         {% if not bureaus %}<p class="note field-wide">Aucun compte du Bureau d’ordre n’est disponible pour l’affectation.</p>{% endif %}
-        {{ ui.input('file', 'Bordereau de prix de l’appel d’offres', validation, value, 'file', true, accept=document_accept) }}
-        <p class="note field-wide">{{ document_formats }} · 20 Mio maximum. Le bordereau s’applique à la date de démarrage.</p>
+        {{ ui.input('file', 'Bordereau de prix de l’appel d’offres (.xlsx)', validation, value, 'file', true, accept=board_accept) }}
+        <p class="note field-wide">Classeur Excel de 20 Mio maximum. Renseignez les colonnes <strong>Code</strong>, <strong>Quantité</strong> et <strong>Prix unitaire (DH)</strong>. Le libellé <strong>Prix unitaire HT</strong> est aussi accepté. Désignation et unité facultatives.</p>
     </div>
     <footer class="panel-foot action-list">
         <button class="button" type="submit"{% if not bureaus %} disabled{% endif %}>Créer et affecter le marché</button>

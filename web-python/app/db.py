@@ -169,6 +169,7 @@ class MarcheLine(Base):
     code: Mapped[str] = mapped_column(Unicode(64))
     designation: Mapped[str] = mapped_column(Unicode(512))
     unit: Mapped[str] = mapped_column(Unicode(64))
+    quantity: Mapped[Decimal | None] = mapped_column(ExactDecimal())
     unit_price: Mapped[Decimal] = mapped_column(ExactDecimal())
     marche_version: Mapped[MarcheVersion] = relationship(back_populates="lines")
 
@@ -346,6 +347,7 @@ def create_schema(engine: Engine | None = None) -> None:
     additions = {
         User.__table__: ("role", "two_factor_secret", "two_factor_recovery_codes", "two_factor_confirmed_at"),
         Marche.__table__: ("client", "prestataire", "amount_ht", "starts_on", "due_on"),
+        MarcheLine.__table__: ("quantity",),
         MarcheVersion.__table__: (
             "source_file_name", "source_file_path", "source_sha256",
             "source_uploaded_by", "source_uploader_name", "source_uploaded_at",

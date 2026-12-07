@@ -4,7 +4,7 @@
 <header class="page-heading">
     <div>
         <h1 id="extraction-form-title">Test d’extraction</h1>
-        <p class="summary">Inspectez le JSON extrait d’un document sans créer de dossier.</p>
+        <p class="summary">Testez la lecture d’un document ou le calcul du TTC d’une facture seule.</p>
     </div>
 </header>
 
@@ -39,11 +39,17 @@
     {% if extracted_json is defined %}
     <section class="panel" aria-labelledby="extraction-result-title">
         <header class="panel-head">
-            <h2 id="extraction-result-title">{{ 'Transcription de secours' if fallback_used else 'Résultat JSON' }}</h2>
+            <h2 id="extraction-result-title">{% if invoice_test %}Résultat du test de facture{% else %}{{ 'Transcription de secours' if fallback_used else 'Résultat JSON' }}{% endif %}</h2>
             <p class="note wrap">{{ file_name }}</p>
         </header>
         <div class="panel-body">
+            {% if invoice_test %}
+            {% include "_invoice_test.html" %}
+            <details>
+                <summary>Résultat JSON</summary>
+            {% endif %}
             <pre class="json-output" tabindex="0" aria-labelledby="extraction-result-title"><code id="extracted-json">{{ extracted_json }}</code></pre>
+            {% if invoice_test %}</details>{% endif %}
         </div>
     </section>
     {% endif %}

@@ -40,7 +40,7 @@
     <summary>Détail de la preuve</summary>
     <div class="details-body stack">
         <dl class="definition-grid">
-            {% for key, label in [('line','Ligne du décompte'),('page','Page'),('worksheet','Feuille'),('row','Ligne source'),('difference','Écart')] %}
+            {% for key, label in [('line','Ligne du décompte'),('page','Page'),('worksheet','Feuille'),('row','Ligne source'),('difference','Écart'),('tolerance','Tolérance (DH)')] %}
             {% if source[key] is defined and source[key] is not none %}
             <div><dt>{{ label }}</dt><dd>{{ ui.decimal(source[key]) }}</dd></div>
             {% endif %}

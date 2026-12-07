@@ -79,11 +79,11 @@ def install_transport(monkeypatch, handler):
         }),
         ("facture", "/extract-document?profile=facture&allow_fallback=true", "facture.jpeg", image_bytes("JPEG"), {
             "engine": "GLM-OCR", "profile": "facture", "result": {
-                "fields": {"amount_ht": "100.00", "vat_rate": "20", "amount_ttc": "120.00"}, "issues": [],
+                "details": {"client": "Entreprise exemple", "code": "BAT12", "number": "F003"},
+                "items": [{"designation": "Travaux lot A", "amount_ht": "100.00"}],
+                "fields": {"amount_ht": "100.00", "vat_rate": "20", "vat_amount": "20", "amount_ttc": "119.99"},
+                "issues": [],
             },
-        }),
-        ("bordereau", "/extract-document?profile=bordereau&allow_fallback=true", "bordereau.png", image_bytes("PNG"), {
-            "engine": "GLM-OCR", "profile": "bordereau", "result": {"lines": [], "issues": ["Vérifiez le code."]},
         }),
     ],
 )
@@ -103,6 +103,9 @@ def test_displays_ai_service_json_without_saving_original(preview_client, monkey
     assert json.loads(html.unescape(raw_json)) == payload
     assert "<script>" not in raw_json
     assert name in response.text
+    if profile == "facture":
+        for value in ("Entreprise exemple", "F003", "Travaux lot A", "Contrôle du TTC", "Bloqué"):
+            assert value in re.sub(r"<pre.*?</pre>", "", response.text, flags=re.DOTALL)
 
 
 def test_rejects_unsupported_files_and_missing_csrf(preview_client, monkeypatch):

@@ -1,13 +1,14 @@
 import os
+from collections.abc import Collection
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from .billing_extraction import extract_board, extract_invoice
+from .billing_extraction import build_invoice, extract_invoice
 from .checks import check
-from .extraction import DocumentReadError, extract_xlsx
+from .extraction import DocumentReadError, extract_board, extract_xlsx
 from .glm_ocr import GlmOcrError
 from .pdf_extraction import (
     GLM_IMAGE_PREVIEW_WITH_FALLBACK_SECONDS, GLM_IMAGE_SECONDS, GLM_PREVIEW_SECONDS, IMAGE_FORMATS,
@@ -20,6 +21,7 @@ from .schemas import (
 
 
 MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+DOCUMENT_EXTENSIONS = frozenset((".pdf", *IMAGE_FORMATS))
 UPLOAD_ERRORS = {
     413: {"description": "Fichier supérieur à 20 Mio"},
     415: {"description": "Format autre que PDF, JPG, JPEG ou PNG"},
@@ -46,10 +48,11 @@ def health() -> dict[str, str]:
 LegacyXlsx = Annotated[bool, Query(include_in_schema=False)]
 
 
-def read_upload(file: UploadFile, *, legacy_xlsx: bool = False) -> tuple[bytes, str]:
+def read_upload(file: UploadFile, extensions: Collection[str] = DOCUMENT_EXTENSIONS) -> tuple[bytes, str]:
     extension = Path(file.filename or "").suffix.lower()
-    if not (extension == ".pdf" or extension in IMAGE_FORMATS or (legacy_xlsx and extension == ".xlsx")):
-        raise HTTPException(status_code=415, detail="Les formats acceptés sont PDF, JPG, JPEG et PNG.")
+    if extension not in extensions:
+        formats = ", ".join(item[1:].upper() for item in sorted(extensions))
+        raise HTTPException(status_code=415, detail=f"Formats autorisés : {formats}.")
     if file.size is not None and file.size > MAX_UPLOAD_SIZE:
         raise HTTPException(status_code=413, detail="Le document dépasse la limite de 20 Mio.")
     content = file.file.read(MAX_UPLOAD_SIZE + 1)
@@ -81,8 +84,6 @@ def read_with_glm(
             result = extract_statement(content, extension, force_glm=True, preview_seconds=seconds)
         elif profile == "facture":
             result = extract_invoice(content, extension, force_glm=True, preview_seconds=seconds)
-        elif profile == "bordereau":
-            result = extract_board(content, extension, force_glm=True, preview_seconds=seconds)
         else:
             pages = [
                 TextPage(page=number, text="\n".join(" ".join(row) for row in rows.cells or []).strip())
@@ -96,12 +97,14 @@ def read_with_glm(
             )
     except GlmOcrError as error:
         if fallback and error.status_code in (502, 504) and (text := image_fallback_text(content, extension)):
+            issues = [f"{error} La transcription de secours fournit des valeurs à vérifier sur l’original."]
+            result = (
+                build_invoice((([line] for line in text.splitlines()),), issues)
+                if profile == "facture" else
+                TextExtraction(pages=[TextPage(page=1, text=text)], issues=issues)
+            )
             return DocumentOcrResult(
-                engine="Tesseract", profile=profile,
-                result=TextExtraction(
-                    pages=[TextPage(page=1, text=text)],
-                    issues=[f"{error} La transcription de secours fournit du texte à vérifier sur l’original."],
-                ),
+                engine="Tesseract", profile=profile, result=result,
             )
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     return DocumentOcrResult(profile=profile, result=result)
@@ -109,7 +112,7 @@ def read_with_glm(
 
 @app.post("/extract", response_model=ExtractionResult, responses=UPLOAD_ERRORS)
 def extract(file: Annotated[UploadFile, File()], legacy_xlsx: LegacyXlsx = False) -> ExtractionResult:
-    content, extension = read_upload(file, legacy_xlsx=legacy_xlsx)
+    content, extension = read_upload(file, DOCUMENT_EXTENSIONS | {".xlsx"} if legacy_xlsx else DOCUMENT_EXTENSIONS)
     if extension == ".xlsx":
         return extract_xlsx(content)
     return extract_statement(content, extension)
@@ -117,14 +120,16 @@ def extract(file: Annotated[UploadFile, File()], legacy_xlsx: LegacyXlsx = False
 
 @app.post("/extract-invoice", response_model=InvoiceExtraction, responses=UPLOAD_ERRORS)
 def read_invoice(file: Annotated[UploadFile, File()], legacy_xlsx: LegacyXlsx = False) -> InvoiceExtraction:
-    content, extension = read_upload(file, legacy_xlsx=legacy_xlsx)
+    content, extension = read_upload(file, DOCUMENT_EXTENSIONS | {".xlsx"} if legacy_xlsx else DOCUMENT_EXTENSIONS)
     return extract_invoice(content, extension)
 
 
-@app.post("/extract-board", response_model=BoardExtraction, response_model_exclude_defaults=True, responses=UPLOAD_ERRORS)
+@app.post("/extract-board", response_model=BoardExtraction, responses={
+    **UPLOAD_ERRORS, 415: {"description": "Bordereau au format XLSX exigé"},
+})
 def read_board(file: Annotated[UploadFile, File()]) -> BoardExtraction:
-    content, extension = read_upload(file)
-    return extract_board(content, extension)
+    content, _ = read_upload(file, {".xlsx"})
+    return extract_board(content)
 
 
 @app.post("/check", response_model=CheckResult, responses={

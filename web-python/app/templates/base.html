@@ -15,14 +15,19 @@
 {% if user %}
 <div class="shell">
     <aside class="sidebar">
-        <a class="brand" href="/dashboard">
+        <a class="brand" href="{{ '/marches' if user.can_create_market else '/dashboard' }}">
             <span class="logo" aria-hidden="true">CD</span> Contrôle des décomptes
         </a>
         <nav class="nav" aria-label="Navigation principale">
+            {% if user.can_review %}
             <a href="/dashboard" {% if current_path == '/dashboard' %}aria-current="page"{% endif %}>Tableau de bord</a>
-            <a href="/marches" {% if current_path.startswith('/marches') %}aria-current="location"{% endif %}>Marchés</a>
             <a href="/decomptes" {% if current_path.startswith('/decomptes') %}aria-current="location"{% endif %}>Décomptes</a>
+            <a href="/marches" {% if current_path.startswith('/marches') %}aria-current="location"{% endif %}>Marchés affectés</a>
             <a href="/tests/extraction" {% if current_path == '/tests/extraction' %}aria-current="page"{% endif %}>Test d’extraction</a>
+            {% else %}
+            <a href="/marches" {% if current_path == '/marches' or current_path.startswith('/marches/') and current_path != '/marches/creer' %}aria-current="location"{% endif %}>Marchés</a>
+            <a href="/marches/creer" {% if current_path == '/marches/creer' %}aria-current="page"{% endif %}>Nouveau marché</a>
+            {% endif %}
             <a href="/settings/profile" {% if current_path.startswith('/settings') %}aria-current="location"{% endif %}>Compte</a>
         </nav>
         <div class="sidebar-footer">

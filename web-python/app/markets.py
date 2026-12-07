@@ -67,12 +67,12 @@ def market_details(values: dict[str, str]) -> dict:
     return details
 
 
-def extract_board(store: FileStore, original: StoredFile) -> tuple[list[dict], bool]:
+def extract_board(store: FileStore, original: StoredFile) -> list[dict]:
     try:
         result = DocumentControl(store).extract_board(original)
     except DocumentControlError as error:
         messages = {
-            413: "Le bordereau dépasse la taille ou le nombre de pages autorisé.",
+            413: "Le bordereau dépasse la taille autorisée.",
             415: "Le format du bordereau n’est pas pris en charge.",
             422: "Le contenu du bordereau est illisible. Vérifiez ses colonnes et l’état du fichier.",
             503: "Le service d’extraction est indisponible. Réessayez dans un instant.",
@@ -80,21 +80,24 @@ def extract_board(store: FileStore, original: StoredFile) -> tuple[list[dict], b
         raise MarketError("file", messages.get(error.status_code, str(error))) from error
     try:
         issues, rows = result["issues"], result["lines"]
-        ocr_pages = result.get("ocr_pages", [])
         if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
-            raise ValueError
-        if not isinstance(ocr_pages, list) or any(type(page) is not int or page < 1 for page in ocr_pages):
             raise ValueError
     except (TypeError, KeyError, ValueError) as error:
         raise MarketError("file", "L’extraction du bordereau a renvoyé un résultat inattendu.") from error
     if issues:
         summary = " ".join(" ".join(issue.split())[:220] for issue in issues[:3])
         raise MarketError("file", f"Corrigez le bordereau avant de créer le marché. {summary}")
-    return board_lines(rows), bool(ocr_pages)
+    return board_lines(rows)
+
+
+def optional_board_text(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip().encode("utf-16-le", errors="ignore")[:limit * 2].decode("utf-16-le", errors="ignore")
 
 
 def board_lines(rows: list[dict]) -> list[dict]:
-    message = "Chaque ligne doit fournir un code, une désignation, une unité et un prix HT valides."
+    message = "Chaque prestation doit fournir un code, une quantité et un prix unitaire HT valides."
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10_000:
         raise MarketError("file", message)
     lines = []
@@ -102,17 +105,14 @@ def board_lines(rows: list[dict]) -> list[dict]:
     for row in rows:
         if not isinstance(row, dict):
             raise MarketError("file", message)
-        fields = ("code", "designation", "unit", "unit_price")
-        if any(not isinstance(row.get(field), str) for field in fields):
+        if not isinstance(row.get("code"), str):
             raise MarketError("file", message)
         code = normalize_code(row["code"])
-        designation = row["designation"].strip()
-        unit = row["unit"].strip()
-        price = decimal_string(row["unit_price"], unsigned=True)
+        quantity = decimal_string(row.get("quantity"), unsigned=True)
+        price = decimal_string(row.get("unit_price"), unsigned=True)
         if (
             not 1 <= len(code.encode("utf-16-le")) // 2 <= 64
-            or not 1 <= len(designation.encode("utf-16-le")) // 2 <= 512
-            or not 1 <= len(unit.encode("utf-16-le")) // 2 <= 64
+            or quantity is None
             or price is None
             or any(unicodedata.category(character).startswith("C") for character in code)
         ):
@@ -120,17 +120,20 @@ def board_lines(rows: list[dict]) -> list[dict]:
         if code in codes:
             raise MarketError("file", f"Le code {code} figure plusieurs fois dans le bordereau.")
         codes.add(code)
-        lines.append(dict(code=code, designation=designation, unit=unit, unit_price=Decimal(price)))
+        lines.append({
+            "code": code, "designation": optional_board_text(row.get("designation"), 512),
+            "unit": optional_board_text(row.get("unit"), 50), "quantity": Decimal(quantity), "unit_price": Decimal(price),
+        })
     return lines
 
 
 def create_market(
     db: Session, user: User, details: dict, store: FileStore, original: StoredFile, bureau: User,
-) -> tuple[Marche, bool]:
+) -> Marche:
     try:
         if db.scalar(select(Marche.id).where(Marche.reference == details["reference"])) is not None:
             raise MarketError("reference", "Un marché existe déjà avec ce code.")
-        lines, read_by_ocr = extract_board(store, original)
+        lines = extract_board(store, original)
         market = Marche(**details)
         db.add(market)
         db.flush()
@@ -153,7 +156,7 @@ def create_market(
                 {**line, "marche_version_id": version.id} for line in lines[start:start + 400]
             ])
         db.commit()
-        return market, read_by_ocr
+        return market
     except IntegrityError as error:
         db.rollback()
         if db.scalar(select(Marche.id).where(Marche.reference == details["reference"])) is not None:

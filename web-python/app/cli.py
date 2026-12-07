@@ -121,10 +121,14 @@ def _parse_board(file: str) -> tuple[str, str, int, date, list[MarcheLine]]:
         price = decimal_string(row.get("unit_price"), unsigned=True)
         if price is None:
             raise ValueError("Chaque prix HT doit être fourni sous forme de chaîne décimale positive ou nulle.")
+        quantity = decimal_string(row.get("quantity"), unsigned=True)
+        if row.get("quantity") is not None and quantity is None:
+            raise ValueError("Chaque quantité renseignée doit être une chaîne décimale positive ou nulle.")
         lines.append(MarcheLine(
             code=code,
             designation=_text(row.get("designation"), "désignation", 512),
             unit=_text(row.get("unit"), "unité", 64),
+            quantity=Decimal(quantity) if quantity is not None else None,
             unit_price=Decimal(price),
         ))
     return reference, name, number, effective_on, lines
@@ -176,13 +180,15 @@ def _demo(_args: argparse.Namespace) -> None:
             version = MarcheVersion(marche=market, number=1, effective_on=date(2026, 1, 1))
             db.add(version)
         demo_rows = [
-            ("A102", "Terrassement courant", "250.000000"),
-            ("B204", "Fourniture de béton", "725.000000"),
+            ("A102", "Terrassement courant", "45", "250.000000"),
+            ("B204", "Fourniture de béton", "80", "725.000000"),
         ]
         existing = {line.code for line in version.lines}
-        for code, designation, price in demo_rows:
+        for code, designation, quantity, price in demo_rows:
             if code not in existing:
-                version.lines.append(MarcheLine(code=code, designation=designation, unit="m3", unit_price=Decimal(price)))
+                version.lines.append(MarcheLine(
+                    code=code, designation=designation, unit="m3", quantity=Decimal(quantity), unit_price=Decimal(price),
+                ))
     print("Bordereau de démonstration prêt.")
 
 

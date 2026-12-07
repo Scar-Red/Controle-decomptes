@@ -1,0 +1,56 @@
+<div class="stack">
+    <div class="table-scroll" role="region" aria-label="Identification de la facture" tabindex="0">
+        <table>
+            <caption>Identification de la facture</caption>
+            <thead><tr><th scope="col">Champ</th><th scope="col">Valeur lue</th></tr></thead>
+            <tbody>
+                {% for field, label in [
+                    ('client', 'Client'), ('project', 'Projet'), ('works_scope', 'Nature des travaux'),
+                    ('client_ice', 'ICE du client'), ('client_address', 'Adresse du client'),
+                    ('document_type', 'Type de facture'), ('code', 'Code'), ('number', 'N° de facture'), ('date', 'Date')
+                ] %}
+                {% if field != 'client_address' or invoice_test.details.get(field) %}
+                <tr><th scope="row">{{ label }}</th><td>{{ invoice_test.details.get(field) or 'À confirmer' }}</td></tr>
+                {% endif %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="table-scroll" role="region" aria-label="Prestations facturées" tabindex="0">
+        <table>
+            <caption>Prestations facturées</caption>
+            <thead><tr><th scope="col">Désignation</th><th scope="col" class="right">Montant HT (DH)</th></tr></thead>
+            <tbody>
+                {% for item in invoice_test['items'] %}
+                <tr><th scope="row">{{ item.designation }}</th><td class="right number">{{ ui.decimal(item.amount_ht) }}</td></tr>
+                {% else %}
+                <tr><td colspan="2">Désignation à confirmer sur l’original.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="table-scroll" role="region" aria-label="Contrôle du TTC" tabindex="0">
+        <table>
+            <caption>Contrôle du TTC</caption>
+            <thead><tr><th scope="col">Champ</th><th scope="col" class="right">Lu</th><th scope="col" class="right">Calculé</th><th scope="col" class="right">Écart</th><th scope="col">Statut</th></tr></thead>
+            <tbody>
+                <tr><th scope="row">Total HT (DH)</th><td class="right number">{{ ui.decimal(invoice_test.fields.amount_ht) }}</td><td colspan="3">Base de calcul</td></tr>
+                <tr><th scope="row">Taux de TVA (%)</th><td class="right number">{{ ui.decimal(invoice_test.fields.vat_rate) }}</td><td colspan="3">Taux déclaré</td></tr>
+                {% for row in invoice_test.comparisons %}
+                <tr>
+                    <th scope="row">{{ row.label }} (DH)</th>
+                    <td class="right number">{{ ui.decimal(row.printed) }}</td>
+                    <td class="right number">{{ ui.decimal(row.calculated) }}</td>
+                    <td class="right number">{{ ui.decimal(row.difference) }}</td>
+                    <td>{{ ui.badge(row.status) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if invoice_test.issues %}
+    <ul class="alert findings" data-tone="warning" aria-label="Observations sur la facture">
+        {% for issue in invoice_test.issues %}<li>{{ issue }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+</div>

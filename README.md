@@ -37,7 +37,11 @@ Les originaux Excel historiques sont téléchargeables. Le format Excel est acce
 
 ## Comptes et référentiel
 
-La plateforme donne accès aux comptes de la Direction marché et du Bureau d’ordre. Chaque compte accède aux marchés qui lui sont affectés. La Direction marché crée un marché depuis **Marchés → Nouveau marché** avec son code, son intitulé, son client, son prestataire, son montant HT, sa date de début, son échéance et le bordereau de l’appel d’offres en PDF, JPG, JPEG ou PNG. La création exige de sélectionner un compte existant du Bureau d’ordre. La section **Bureau d’ordre** de la fiche permet aussi d’affecter un compte à un marché déjà enregistré. Le marché et sa première version sont créés ensemble après validation du code, de la désignation, de l’unité et du prix unitaire HT de chaque ligne du bordereau. Si le bordereau est lu par OCR, le dossier invite à comparer les lignes avec l’original. La première version s’applique dès le mois de début du marché. Le Bureau d’ordre traite les décomptes et prend la décision. La Direction marché consulte les résultats de ses marchés.
+La Direction marché arrive sur **Marchés** après connexion. Elle crée un marché depuis **Nouveau marché** avec son code, son intitulé, son client, son prestataire, son montant HT, sa date de début, son échéance et le bordereau Excel `.xlsx` de l’appel d’offres. Elle sélectionne un compte existant du Bureau d’ordre. La fiche permet aussi d’affecter un agent à un marché déjà enregistré.
+
+Le classeur est limité à 20 Mio et 2 000 lignes de prestations. Les colonnes obligatoires sont **Code**, **Quantité** et **Prix unitaire (DH)**. Le libellé **Prix unitaire HT** est aussi accepté. Chaque code est unique. La désignation et l’unité sont facultatives. Une formule utilisée par un champ obligatoire doit avoir une valeur calculée enregistrée dans le classeur. Le marché et son bordereau sont créés ensemble après validation des lignes. La première version s’applique dès le démarrage du marché.
+
+Le Bureau d’ordre arrive sur son tableau de bord de traitement. Il consulte les bordereaux des marchés qui lui sont affectés, dépose et vérifie leurs décomptes et factures, puis enregistre ses décisions. L’accès aux dossiers de décompte et au test d’extraction est réservé au Bureau d’ordre.
 
 Sur une installation existante, les comptes portant un autre rôle restent dans la base pour conserver l’attribution des actions passées. Pour réactiver un de ces comptes, attribuez-lui son rôle métier via la commande `provision --replace`, avec les marchés auxquels il doit accéder.
 
@@ -69,7 +73,7 @@ Get-Content -LiteralPath bordereau.json -Raw -Encoding UTF8 | docker compose exe
   "number": 1,
   "effective_on": "2026-01-01",
   "lines": [
-    {"code": "A102", "designation": "Prestation fictive", "unit": "m3", "unit_price": "250.00"}
+    {"code": "A102", "designation": "Prestation fictive", "unit": "m3", "quantity": "45.00", "unit_price": "250.00"}
   ]
 }
 ```
@@ -84,17 +88,17 @@ Dans le tableau détaillé, les blocages apparaissent en rouge, les alertes en a
 
 Le décompte doit porter les colonnes **Code**, **Unité**, **Quantité du marché**, **Quantité précédente**, **Quantité du mois**, **Quantité cumulée**, **Prix unitaire HT** et **Montant HT**. Une colonne Désignation peut les compléter. Les résultats de lecture des scans requièrent une revue humaine. Les fichiers sont limités à 20 Mio, les PDF à 50 pages, les images fixes à 32 mégapixels et les décomptes à 2 000 lignes. Chaque image correspond à une page.
 
-1. Le moteur compare les codes et les prix unitaires HT au bordereau. Un écart de prix est bloquant.
-2. La **Quantité précédente** attendue reprend la **Quantité cumulée** du même code dans la version active du dernier décompte validé du marché avant la période contrôlée. La valeur attendue est zéro si ce décompte n’existe pas ou si le code y est absent. Un cumul manquant ou ambigu entraîne une alerte que le Bureau d’ordre doit justifier avant validation. Le moteur vérifie que la quantité précédente déclarée plus la quantité du mois donne le cumul déclaré et que le montant HT de la ligne correspond au cumul déclaré multiplié par le prix unitaire HT déclaré.
+1. Pour chaque code, le moteur compare la quantité du marché et le prix unitaire HT déclarés à la quantité contractuelle et au prix unitaire HT de la version applicable du bordereau. Chaque écart déclenche un blocage avec les valeurs observée et attendue. Si un ancien bordereau ne fournit pas la quantité de référence, le moteur affiche une alerte à justifier.
+2. La **Quantité précédente** attendue reprend la **Quantité cumulée** du même code dans la version active du dernier décompte validé du marché avant la période contrôlée. La valeur attendue est zéro si ce décompte n’existe pas ou si le code y est absent. Un cumul manquant ou ambigu entraîne une alerte que le Bureau d’ordre doit justifier avant validation. Le moteur vérifie que la quantité précédente déclarée plus la quantité du mois donne le cumul déclaré. Quand ces deux quantités déclarées sont exactement égales, il passe directement au contrôle du montant HT calculé en multipliant le cumul déclaré par le prix unitaire HT.
 3. La fiche affiche la somme des montants HT des lignes et les totaux déclarés. Le moteur compare la somme au total du décompte et contrôle les sous-totaux identifiés sur chaque page. Si chaque ligne appartient à une page dotée d’un total déclaré, ces totaux peuvent fournir la base HT du décompte. Le Bureau d’ordre confirme ou corrige les données lues à partir de l’original. Pour une facture jointe, le moteur rapproche son HT de celui du décompte et contrôle **TTC = HT + TVA**. Lorsqu’un taux unique est disponible, il multiplie le HT par ce taux divisé par 100 et arrondit la TVA au centime.
 
 Les anomalies bloquantes, les écarts de calcul et les lectures incertaines doivent être résolus avant validation. La validation revérifie le décompte de référence dans une transaction. Elle refuse une validation rétroactive si une période ultérieure est déjà validée.
 
-Cette version retient une précision maximale de six décimales et une comparaison exacte sans tolérance. Ces choix, les formats de bordereau et le taux d’extraction sur les scans restent à confirmer avec le métier avant une recette de production. SQL Server Developer et le certificat local sont destinés au développement.
+Les comparaisons des montants HT par ligne, des totaux HT et du rapprochement HT facture-décompte acceptent un écart absolu de 100 DH au maximum. Les quantités, prix unitaires HT, montants de TVA et TTC restent comparés exactement. Le moteur retient une précision de saisie maximale de six décimales. SQL Server Developer et le certificat local sont destinés au développement.
 
 ## Analyse assistée par un modèle local
 
-Le service lit directement le texte des PDF natifs exploitables. GLM-OCR reconnaît les tableaux des décomptes et bordereaux et transcrit les factures dans les photos et les pages numérisées. Tesseract prend le relais si GLM-OCR est indisponible ou si sa transcription est inexploitable. [Fiche GLM-OCR de Z.ai](https://huggingface.co/zai-org/GLM-OCR)
+Le service lit directement les bordereaux avec openpyxl et le texte des PDF natifs exploitables avec pypdfium2. GLM-OCR reconnaît les tableaux des décomptes et transcrit les factures dans les photos et les pages numérisées. Tesseract prend le relais si GLM-OCR est indisponible ou si sa transcription est inexploitable. [Fiche GLM-OCR de Z.ai](https://huggingface.co/zai-org/GLM-OCR)
 
 La commande `python -m app.glm_ocr` télécharge les poids Safetensors officiels de `zai-org/GLM-OCR` dans le volume `glm-ocr-model`. Le téléchargement initial représente environ 2,65 Go. Une révision précise est fixée dans le code. Pendant l’analyse, Transformers lit les poids et exécute l’inférence dans le service local.
 
@@ -102,7 +106,19 @@ Pour réutiliser des poids déjà téléchargés sur la machine hôte, renseigne
 
 ## Vérifications locales
 
-Ouvrez [Test d’extraction](http://localhost:8000/tests/extraction) après connexion. **Texte libre** et **Bordereau de prix** sont disponibles pour les comptes connectés. Le Bureau d’ordre dispose aussi des profils **Décompte** et **Facture**.
+### Simulation dans Jupyter
+
+Démarrez les services avec `docker compose up -d --wait`, puis lancez `jupyter lab notebooks/01_bordereau.ipynb` depuis la racine du projet. Installez JupyterLab et ipywidgets avec `python -m pip install jupyterlab ipywidgets` si nécessaire.
+
+Exécutez toutes les cellules du premier notebook. Avec le formulaire de dépôt, joignez le bordereau Excel, le décompte courant et la facture. Ajoutez le dernier décompte validé du même marché ou cochez **Premier décompte du marché** si le dossier ouvre le marché. Cliquez sur **Lancer les trois contrôles**. Les trois notebooks s’enchaînent dans le même noyau et affichent leurs tableaux de résultats. Le moteur Docker local traite les pièces et le rapport complet d’un décompte reste disponible dans la variable `rapport`.
+
+La cellule de paramètres du premier notebook permet de lancer une série de décomptes. Le bordereau est lu une fois et le résultat de chaque décompte sert de référence au fichier suivant. Les résultats de la série se retrouvent dans `rapport_serie`. Videz `chemins_decomptes` et les chemins individuels pour afficher le formulaire de dépôt, ou activez `mode_demo = True` pour essayer le circuit avec des pièces fictives.
+
+### Test d’extraction dans la plateforme
+
+Ouvrez [Test d’extraction](http://localhost:8000/tests/extraction) avec le compte du Bureau d’ordre. Vous pouvez tester les profils **Texte libre**, **Décompte** et **Facture**.
+
+Le profil **Facture** utilise l’API du service documentaire local pour afficher le client, le projet, l’ICE, les références de la facture, la désignation des travaux et les montants lus. Le tableau compare la TVA calculée et le TTC attendu aux montants inscrits sur la facture. Ce test se fait à partir de la facture seule.
 
 Le test utilise **GLM-OCR** et affiche le résultat JSON. Pour une image, si le modèle dépasse son délai ou ne peut pas terminer, le test affiche le texte brut reconnu par **Tesseract**, avec le moteur utilisé et un point à vérifier. Avec le profil Docker GPU, GLM-OCR dispose de 160 secondes avant ce secours. Cochez **GLM-OCR uniquement pour les images** pour consacrer jusqu’à 10 minutes au modèle. Ce test ne crée aucun dossier.
 

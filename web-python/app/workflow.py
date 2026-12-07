@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 FINAL_STATUSES = {"VALIDE", "REJETE", "EXTRACTION_EN_COURS"}
 RETRY_STATUSES = {"A_CONTROLER", "EXTRACTION_ECHOUEE"}
 VALIDATABLE_STATUSES = {"CONFORME", "EN_ALERTE"}
+HT_TOLERANCE = Decimal("100")
 NUMERIC_FIELDS = ("quantity", "previous_quantity", "month_quantity", "cumulative_quantity", "unit_price", "amount")
 INVOICE_FIELDS = ("amount_ht", "vat_rate", "vat_amount", "amount_ttc")
 PERIOD_PATTERN = re.compile(r"[1-9][0-9]{3}-(?:0[1-9]|1[0-2])")
@@ -196,7 +197,10 @@ def invoice_statement_difference(record: Decompte, invoice: DecompteInvoice | No
     statement_ht = next((entry.get("amount_ht") for entry in totals if entry.get("page") is None), None)
     if statement_ht is None and totals and all(entry.get("amount_ht") is not None for entry in totals):
         statement_ht = format(sum(Decimal(entry["amount_ht"]) for entry in totals), "f")
-    if invoice_ht is not None and statement_ht is not None and Decimal(invoice_ht) != Decimal(statement_ht):
+    if (
+        invoice_ht is not None and statement_ht is not None
+        and abs(Decimal(invoice_ht) - Decimal(statement_ht)) > HT_TOLERANCE
+    ):
         return invoice_ht, statement_ht
     return None
 
@@ -419,9 +423,9 @@ class Workflow:
         if record.status not in VALIDATABLE_STATUSES:
             return WorkflowError("Le recontrôle a détecté un écart à corriger avant validation.")
         if invoice_statement_difference(record, invoice) is not None:
-            return WorkflowError("Le total HT de la facture diffère du total HT vérifié du décompte.")
+            return WorkflowError("L’écart entre le total HT de la facture et le total HT vérifié du décompte dépasse 100 DH.")
         if record.status == "EN_ALERTE" and not reason:
-            return WorkflowError("L’alerte sur l’historique exige une justification.", "justification")
+            return WorkflowError("Une alerte exige une justification.", "justification")
         now = utcnow()
         for predecessor in self.db.scalars(self._active_history(record).where(Decompte.period == record.period)):
             predecessor.superseded_at = now
@@ -469,7 +473,10 @@ class Workflow:
 
     def _run_checks(self, record: Decompte, user: User | None = None) -> None:
         contract = [
-            {"code": line.code, "unit": line.unit, "unit_price": format(line.unit_price, "f")}
+            {
+                "code": line.code, "unit": line.unit or None, "unit_price": format(line.unit_price, "f"),
+                "quantity": format(line.quantity, "f") if line.quantity is not None else None,
+            }
             for line in self.db.scalars(select(MarcheLine).where(
                 MarcheLine.marche_version_id == record.marche_version_id,
             ).order_by(MarcheLine.id))

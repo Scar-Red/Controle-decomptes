@@ -38,8 +38,8 @@
         {% endif %}
         {% if invoice_difference %}
         <p class="alert" data-tone="danger">
-            Le HT déclaré sur la facture ({{ ui.decimal(invoice_difference[0]) }}) diffère du total HT vérifié
-            du décompte ({{ ui.decimal(invoice_difference[1]) }}).
+            L’écart entre le HT de la facture ({{ ui.decimal(invoice_difference[0]) }} DH) et le total HT vérifié
+            du décompte ({{ ui.decimal(invoice_difference[1]) }} DH) dépasse 100 DH.
         </p>
         {% endif %}
     </div>

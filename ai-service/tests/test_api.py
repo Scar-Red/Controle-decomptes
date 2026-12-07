@@ -16,7 +16,7 @@ LINE = {
     "previous_quantity": "70", "month_quantity": "40", "cumulative_quantity": "110",
     "unit_price": "250", "amount": "27500",
 }
-CONTRACT = [{"code": "A102", "unit": "m²", "unit_price": "250"}]
+CONTRACT = [{"code": "A102", "unit": "m²", "quantity": "45", "unit_price": "250"}]
 PREVIOUS = {"source": "D-02 v1", "lines": [
     {"code": "a102", "cumulative_quantity": "70"},
     {"code": "B208", "cumulative_quantity": "80"},
@@ -41,6 +41,8 @@ def test_health_and_contract():
     assert {"get"} <= schema["paths"]["/health"].keys()
     assert "multipart/form-data" in schema["paths"]["/extract"]["post"]["requestBody"]["content"]
     assert "application/json" in schema["paths"]["/check"]["post"]["requestBody"]["content"]
+    assert set(schema["components"]["schemas"]["BoardLine"]["required"]) == {"code", "quantity", "unit_price"}
+    assert "quantity" in schema["components"]["schemas"]["ContractLine"]["properties"]
 
 
 def test_consistent_statement_and_exact_decimals():
@@ -50,7 +52,8 @@ def test_consistent_statement_and_exact_decimals():
         "cumulative_quantity": "0.3", "unit_price": "0.7", "amount": "0.21",
     }
     previous = {"source": "D-01 v1", "lines": [{"code": "A102", "cumulative_quantity": "0.1"}]}
-    assert checked([line], contract=[{"code": "A102", "unit_price": "0.7"}], previous=previous)["status"] == "CONFORME"
+    contract = [{"code": "A102", "quantity": "0.100000", "unit_price": "0.7"}]
+    assert checked([line], contract=contract, previous=previous)["status"] == "CONFORME"
 
 
 def test_missing_code_is_not_price_blockage():
@@ -74,6 +77,21 @@ def test_price_is_blocking_and_uses_declared_price_for_amount():
     assert (anomaly["rule"], anomaly["observed"], anomaly["expected"]) == ("RM-03", "275", "250")
 
 
+def test_contract_quantity_is_compared_separately_from_monthly_and_cumulative_quantities():
+    result = checked([{**LINE, "quantity": "46", "unit_price": "275", "amount": "30250"}])
+    assert result["status"] == "BLOCAGE"
+    assert [(item["rule"], item["observed"], item["expected"]) for item in result["anomalies"]] == [
+        ("RM-03", "275", "250"), ("RM-09", "46", "45"),
+    ]
+
+
+def test_historical_board_with_no_quantity_reports_a_reference_alert():
+    result = checked([LINE], contract=[{"code": "A102", "unit_price": "250"}])
+    assert result["status"] == "ALERTE"
+    anomaly, = result["anomalies"]
+    assert (anomaly["rule"], anomaly["expected"], anomaly["evidence"]) == ("RM-09", None, {"line": 1})
+
+
 def test_previous_quantity_uses_the_predecessors_cumulative_quantity_for_the_same_code():
     result = checked([{**LINE, "previous_quantity": "65", "cumulative_quantity": "105", "amount": "26250"}])
     assert result["status"] == "ALERTE"
@@ -91,7 +109,7 @@ def test_cumulative_quantities_roll_forward_over_three_statements():
         ("2535.00", "1677.43", "4212.43"),
         ("4212.43", "3059.63", "7272.06"),
     ]
-    contract = [{"code": "E1-1", "unit": "m³", "unit_price": "65.00"}]
+    contract = [{"code": "E1-1", "unit": "m³", "quantity": "7325.00", "unit_price": "65.00"}]
     previous = None
     for number, (opening, month, cumulative) in enumerate(quantities, start=1):
         line = {
@@ -123,6 +141,24 @@ def test_calculation_controls_use_the_displayed_values():
     ]
 
 
+@pytest.mark.parametrize(("difference", "status"), [
+    ("100", "CONFORME"), ("-100", "CONFORME"), ("100.01", "ECART"), ("-100.01", "ECART"),
+])
+def test_ht_tolerance_is_inclusive_for_lines_and_totals(difference, status):
+    observed = Decimal("27500") + Decimal(difference)
+    line = {**LINE, "amount": str(observed)}
+    result = checked([line], totals=[{"amount_ht": str(observed + Decimal(difference))}])
+    assert result["status"] == status
+    expected_rules = {"RM-06", "RM-08"} if status == "ECART" else set()
+    assert {item["rule"] for item in result["anomalies"]} == expected_rules
+
+
+def test_equal_previous_and_monthly_quantities_skip_cumulative_addition_only():
+    line = {**LINE, "previous_quantity": "40.0", "month_quantity": "40", "cumulative_quantity": "110", "amount": "27000"}
+    result = checked([line])
+    assert {item["rule"] for item in result["anomalies"]} == {"RM-04", "RM-06"}
+
+
 def test_calculation_error_takes_priority_over_history_alert():
     result = checked([{**LINE, "previous_quantity": "65", "cumulative_quantity": "106", "amount": "26500"}])
     assert result["status"] == "ECART"
@@ -140,7 +176,7 @@ def test_critical_unknown_is_review_without_invented_price():
 def test_total_ht_checks_use_the_declared_amounts_for_each_scope():
     lines = [{**LINE, "page": 1}, {**LINE, "code": "B208", "page": 2, "previous_quantity": "80",
                                     "cumulative_quantity": "120", "amount": "30000"}]
-    contract = [*CONTRACT, {"code": "B208", "unit_price": "250"}]
+    contract = [*CONTRACT, {"code": "B208", "quantity": "45", "unit_price": "250"}]
     pages = [{"page": 1, "amount_ht": "27500"}, {"page": 2, "amount_ht": "30000"}]
     assert checked(lines, contract=contract, totals=pages)["status"] == "CONFORME"
     result = checked(lines, contract=contract, totals=[
@@ -148,7 +184,8 @@ def test_total_ht_checks_use_the_declared_amounts_for_each_scope():
     ])
     assert result["status"] == "ECART"
     assert [(item["rule"], item["evidence"], item["expected"]) for item in result["anomalies"]] == [
-        ("RM-08", {"page": 1}, "27500"), ("RM-08", {}, "57500"),
+        ("RM-08", {"page": 1, "difference": "-500", "tolerance": "100"}, "27500"),
+        ("RM-08", {"difference": "500", "tolerance": "100"}, "57500"),
     ]
     partial = checked(lines, contract=contract, totals=[pages[0]])
     assert [(item["rule"], item["severity"]) for item in partial["anomalies"]] == [("RM-08", "REVUE")]

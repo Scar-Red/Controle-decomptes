@@ -44,7 +44,7 @@ class FixtureControl:
 
     def check(self, lines, contract, previous_statement, totals):
         self.previous_statements.append(previous_statement)
-        assert contract == [{"code": "A102", "unit": "m²", "unit_price": "250.000000"}]
+        assert contract == [{"code": "A102", "unit": "m²", "unit_price": "250.000000", "quantity": "45.000000"}]
         previous_lines = previous_statement["lines"] if previous_statement else []
         previous_total = next((item["cumulative_quantity"] for item in previous_lines if item["code"] == lines[0]["code"]), "0")
         expected = Decimal(previous_total)
@@ -64,7 +64,9 @@ def workflow_state(tmp_path):
         bureau = User(name="Bureau", email="b@example.test", password="-", role="bureau_ordre")
         market = Marche(reference="M-001", name="Marché fictif", starts_on=date(2025, 1, 15), users=[direction, bureau])
         version = MarcheVersion(marche=market, number=1, effective_on=date(2025, 1, 15))
-        version.lines.append(MarcheLine(code="A102", designation="Béton", unit="m²", unit_price=Decimal("250")))
+        version.lines.append(MarcheLine(
+            code="A102", designation="Béton", unit="m²", quantity=Decimal("45"), unit_price=Decimal("250"),
+        ))
         db.add(version)
         db.commit()
         direction_id, bureau_id, market_id = direction.id, bureau.id, market.id
@@ -143,9 +145,9 @@ def test_invoices_and_denied_decisions_gate_the_statement(workflow_state):
         record = db.get(Decompte, identifier)
         record.totals = [{"page": None, "amount_ht": "10000"}]
         db.commit()
-        with pytest.raises(WorkflowError, match="diffère du total HT vérifié"):
+        with pytest.raises(WorkflowError, match="dépasse 100 DH"):
             service.decide(bureau, identifier, "valider")
-        conforming = {"amount_ht": "10000", "vat_rate": "20", "vat_amount": "2000", "amount_ttc": "12000"}
+        conforming = {"amount_ht": "10100", "vat_rate": "20", "vat_amount": "2020", "amount_ttc": "12120"}
         new_invoice = service.attach_invoice(bureau, identifier, store(files, "corrected.pdf", "factures"))
         service.store_invoice_extraction(new_invoice.id, {"fields": conforming, "issues": []})
         db.commit()

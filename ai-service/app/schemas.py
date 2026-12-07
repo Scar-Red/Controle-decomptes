@@ -6,12 +6,13 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 MAX_LINES = 2000
 DecimalValue = Annotated[Decimal, Field(max_digits=18, decimal_places=6)]
+NonNegativeDecimal = Annotated[DecimalValue, Field(ge=0)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
 Unit = Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)]
 Designation = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 Severity = Literal["ERREUR", "BLOCAGE", "ALERTE", "ECART", "REVUE"]
 Status = Literal["CONFORME", "ERREUR", "BLOCAGE", "ALERTE", "ECART", "REVUE"]
-Rule = Literal["RM-01", "RM-02", "RM-03", "RM-04", "RM-05", "RM-06", "RM-07", "RM-08"]
+Rule = Literal["RM-01", "RM-02", "RM-03", "RM-04", "RM-05", "RM-06", "RM-07", "RM-08", "RM-09"]
 PageNumber = Annotated[int, Field(ge=1, le=50)]
 
 
@@ -37,6 +38,7 @@ class ContractLine(BaseModel):
     code: Code
     unit: Unit | None = None
     unit_price: DecimalValue
+    quantity: NonNegativeDecimal | None = None
 
 
 class PreviousLine(BaseModel):
@@ -72,25 +74,44 @@ class InvoiceFields(BaseModel):
     amount_ttc: DecimalValue | None = None
 
 
+class InvoiceDetails(BaseModel):
+    client: str | None = None
+    project: str | None = None
+    works_scope: str | None = None
+    client_ice: str | None = None
+    client_address: str | None = None
+    document_type: str | None = None
+    code: str | None = None
+    number: str | None = None
+    date: str | None = None
+
+
+class InvoiceItem(BaseModel):
+    designation: Designation
+    amount_ht: DecimalValue | None = None
+
+
 class InvoiceExtraction(BaseModel):
     fields: InvoiceFields
     issues: list[str]
+    details: InvoiceDetails | None = Field(default=None, exclude_if=lambda value: value is None)
+    items: list[InvoiceItem] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class BoardLine(BaseModel):
     code: Annotated[Code, StringConstraints(min_length=1)]
-    designation: Annotated[Designation, StringConstraints(min_length=1)]
-    unit: Annotated[Unit, StringConstraints(min_length=1)]
-    unit_price: Annotated[DecimalValue, Field(ge=0)]
+    designation: str | None = None
+    unit: str | None = None
+    quantity: NonNegativeDecimal
+    unit_price: NonNegativeDecimal
 
 
 class BoardExtraction(BaseModel):
     lines: list[BoardLine]
     issues: list[str]
-    ocr_pages: list[int] = Field(default_factory=list)
 
 
-ExtractionProfile = Literal["texte", "decompte", "facture", "bordereau"]
+ExtractionProfile = Literal["texte", "decompte", "facture"]
 
 
 class TextPage(BaseModel):
@@ -106,7 +127,7 @@ class TextExtraction(BaseModel):
 class DocumentOcrResult(BaseModel):
     engine: Literal["GLM-OCR", "Tesseract"] = "GLM-OCR"
     profile: ExtractionProfile
-    result: TextExtraction | ExtractionResult | InvoiceExtraction | BoardExtraction
+    result: TextExtraction | ExtractionResult | InvoiceExtraction
 
 
 class CheckRequest(BaseModel):

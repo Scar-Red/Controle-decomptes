@@ -131,13 +131,6 @@ def test_transformers_loads_only_local_safetensors(monkeypatch, tmp_path):
         "Table Recognition:",
     ),
     (
-        "/extract-board",
-        "png", "PNG",
-        '<table border="1"><tr><td>Code</td><td>D designation</td><td>Unit</td><td>Prix unitaire HT</td></tr>'
-        "<tr><td>A102</td><td>Terrassement</td><td>m3</td><td>250,00</td></tr></table>",
-        "Table Recognition:",
-    ),
-    (
         "/extract-invoice",
         "jpeg", "JPEG",
         "Total HT : 1000,00\nTaux TVA : 20%\nTotal TVA : 200,00\nTotal TTC : 1200,00",
@@ -148,7 +141,7 @@ def test_transformers_loads_only_local_safetensors(monkeypatch, tmp_path):
 def test_glm_recognizes_images_and_keeps_review(monkeypatch, tmp_path, path, extension, format, content, prompt, preview):
     sent = fixture_transformers(monkeypatch, tmp_path, content)
     monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
-    profile = {"/extract": "decompte", "/extract-board": "bordereau", "/extract-invoice": "facture"}[path]
+    profile = {"/extract": "decompte", "/extract-invoice": "facture"}[path]
     request_path = f"/extract-document?profile={profile}" if preview else path
     with TestClient(app) as client:
         response = client.post(request_path, files={"file": (f"scan.{extension}", scan(format))})
@@ -163,10 +156,6 @@ def test_glm_recognizes_images_and_keeps_review(monkeypatch, tmp_path, path, ext
         assert result["lines"][0]["previous_quantity"] == "2"
         assert result["lines"][0]["cumulative_quantity"] == "3"
         assert result["issues"][0]["evidence"] == {"page": 1, "ocr": "GLM-OCR"}
-    elif path == "/extract-board":
-        assert result["lines"][0]["unit_price"] == "250.00"
-        assert result["ocr_pages"] == [1]
-        assert result["issues"] == []
     else:
         assert result["fields"]["amount_ttc"] == "1200.00"
         assert "GLM-OCR" in result["issues"][0]

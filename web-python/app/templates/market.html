@@ -3,12 +3,12 @@
 {% block content %}
 <header class="page-heading">
     <div><p class="mono muted">{{ market.reference }}</p><h1 class="wrap">{{ market.name }}</h1></div>
+    {% if can_deposit %}
     <div class="actions">
         <a class="button secondary" href="/decomptes?marche_id={{ market.id }}">Décomptes du marché</a>
-        {% if can_deposit|default(false) %}
         <a class="button" href="/dashboard?marche_id={{ market.id }}#depot">Traiter des décomptes</a>
-        {% endif %}
     </div>
+    {% endif %}
 </header>
 
 {% if market.client or market.prestataire or (market.amount_ht is defined and market.amount_ht is not none) or market.starts_on or market.due_on %}
@@ -70,13 +70,14 @@
         <div class="table-scroll" role="region" tabindex="0" aria-label="Prestations du bordereau version {{ board.number }}">
             <table>
                 <caption class="sr-only">Prestations du bordereau version {{ board.number }}</caption>
-                <thead><tr><th scope="col">Code</th><th scope="col">Désignation</th><th scope="col">Unité</th><th scope="col" class="right">Prix unitaire HT</th></tr></thead>
+                <thead><tr><th scope="col">Code</th><th scope="col">Désignation</th><th scope="col">Unité</th><th scope="col" class="right">Quantité contractuelle</th><th scope="col" class="right">Prix unitaire HT</th></tr></thead>
                 <tbody>
                 {% for line in board.lines %}
                 <tr>
                     <th scope="row" class="mono">{{ line.code }}</th>
                     <td class="wrap">{{ line.designation or '—' }}</td>
-                    <td>{{ line.unit }}</td>
+                    <td>{{ line.unit or '—' }}</td>
+                    <td class="right number">{{ ui.decimal(line.quantity) }}</td>
                     <td class="right number">{{ ui.decimal(line.unit_price) }}</td>
                 </tr>
                 {% endfor %}

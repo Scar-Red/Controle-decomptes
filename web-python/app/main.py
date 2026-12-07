@@ -18,7 +18,7 @@ from .accounts import router as accounts
 from .auth import current_user
 from .db import Decompte, Marche, MarcheVersion, SessionLocal, User, accessible_markets
 from .extraction_preview import router as extraction_preview
-from .files import DOCUMENT_FORMATS, FileError, FileStore, StoredFile
+from .files import BOARD_ACCEPT, DOCUMENT_FORMATS, FileError, FileStore, StoredFile
 from .markets import MarketError, assign_bureau, bureau_account, create_market, market_details
 from .values import decimal_string, normalize_code
 from .web import (
@@ -45,7 +45,7 @@ def market_scope(user: User):
 
 
 def market_creation_page(request: Request, db: Session, user: User, **context):
-    return render(request, "market_new", user, bureaus=bureau_accounts(db), **context)
+    return render(request, "market_new", user, bureaus=bureau_accounts(db), board_accept=BOARD_ACCEPT, **context)
 
 
 def bureau_accounts(db: Session):
@@ -73,6 +73,8 @@ def require_market(db: Session, user: User, market_id: int) -> Marche:
 
 
 def require_statement(db: Session, user: User, statement_id: int) -> Decompte:
+    if not user.can_review:
+        raise HTTPException(403)
     record = db.scalar(select(Decompte).where(Decompte.id == statement_id, Decompte.marche_id.in_(market_scope(user))))
     if record is None:
         raise HTTPException(404, "Ce décompte est introuvable.")
@@ -109,7 +111,7 @@ def dashboard_page(request: Request, db: Session, user: User, market_id: int | N
     ).all()
     return render(
         request, "dashboard", user, markets=markets, statements=statements, counts=counts,
-        selected_market=selected, can_deposit=user.can_deposit, can_create_market=user.can_create_market, **context,
+        selected_market=selected, **context,
     )
 
 
@@ -254,6 +256,8 @@ def register_pages(app: FastAPI):
 
     @app.get("/dashboard")
     def dashboard(request: Request, db: Database, user: ActiveUser, marche_id: MarketFilter = None, period: str = ""):
+        if user.can_create_market:
+            return redirect("/marches")
         if marche_id is not None:
             require_market(db, user, marche_id)
         return dashboard_page(request, db, user, marche_id, values={"period_1": period[:7]})
@@ -289,8 +293,8 @@ def register_pages(app: FastAPI):
             upload = upload_field(form, "file")
             if upload is None:
                 raise MarketError("file", "Sélectionnez le fichier du bordereau.")
-            stored = store.save(upload, "bordereaux")
-            market, read_by_ocr = create_market(db, user, details, store, stored, bureau)
+            stored = store.save(upload, "bordereaux", workbook=True)
+            market = create_market(db, user, details, store, stored, bureau)
             saved = True
         except (MarketError, FileError) as error:
             return market_creation_page(
@@ -300,8 +304,7 @@ def register_pages(app: FastAPI):
         finally:
             if stored is not None and not saved:
                 store.delete(stored.path)
-        notice = "Marché créé. Vérifiez les lignes lues par OCR sur le bordereau original." if read_by_ocr else "Marché créé."
-        return redirect(f"/marches/{market.id}", request, notice)
+        return redirect(f"/marches/{market.id}", request, "Marché créé, bordereau importé et Bureau d’ordre affecté.")
 
     @app.get("/marches/{market_id}")
     def market_detail(request: Request, db: Database, user: ActiveUser, market_id: RecordId):
@@ -331,6 +334,8 @@ def register_pages(app: FastAPI):
     def statement_index(
         request: Request, db: Database, user: ActiveUser, marche_id: MarketFilter = None, status: str = "", page: int = 1,
     ):
+        if not user.can_review:
+            raise HTTPException(403)
         market = require_market(db, user, marche_id) if marche_id is not None else None
         query = statements_for(user, marche_id)
         if status in STATUSES:

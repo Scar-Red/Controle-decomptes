@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
@@ -10,8 +11,8 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import ValidationError
 
-from .checks import CRITICAL_FIELDS
-from .schemas import Anomaly, ExtractionResult, Line, MAX_LINES, StatementTotal
+from .checks import CRITICAL_FIELDS, normalize_code
+from .schemas import Anomaly, BoardExtraction, BoardLine, ExtractionResult, Line, MAX_LINES, StatementTotal
 
 
 NUMERIC_FIELDS = CRITICAL_FIELDS[2:]
@@ -48,6 +49,15 @@ ALIASES = {
     for name in map(label, names)
 }
 TOTAL_LABELS = {"total", "totalht", "totaux", "soustitre", "soustotal", "totalgeneral", "totalttc"}
+BOARD_REQUIRED_FIELDS = {"code", "quantity", "unit_price"}
+BOARD_ALIASES = ALIASES | {
+    **{
+        label(name): "quantity" for name in (
+            "quantité déclarée", "qté déclarée", "quantité prévue", "qté prévue", "quantité contractuelle", "qté contractuelle",
+        )
+    },
+    label("Prix unitaire (DH)"): "unit_price",
+}
 STATEMENT_FOOTERS = {
     **dict.fromkeys(("totalgeneral", "totalgeneralht", "totalgeneralhorstaxes"), "grand"),
     **dict.fromkeys((
@@ -216,6 +226,51 @@ def parse_decimal(value: object) -> Decimal | None:
 
 def read_amount(value: object) -> Decimal | None:
     return parse_decimal(CURRENCY.sub("", value.strip()) if isinstance(value, str) else value)
+
+
+def extract_board(content: bytes) -> BoardExtraction:
+    result = BoardExtraction(lines=[], issues=[])
+    codes: Counter[str] = Counter()
+    with open_spreadsheet(content) as workbook:
+        for sheet in workbook.worksheets:
+            for number, cells in cell_table_rows(spreadsheet_rows(sheet), is_board_header, aliases=BOARD_ALIASES):
+                add_board_line(result, codes, cells, f"Feuille « {sheet.title} », ligne {number}")
+    duplicates = {code for code, count in codes.items() if count > 1}
+    if duplicates:
+        result.lines = [line for line in result.lines if normalize_code(line.code) not in duplicates]
+        result.issues.append(f"{len(duplicates)} code(s) répété(s) dans le bordereau.")
+    if not result.lines:
+        result.issues.append("Renseignez une prestation avec les colonnes Code, Quantité et Prix unitaire (DH) ou Prix unitaire HT.")
+    return result
+
+
+def is_board_header(columns: Mapping[str, int | None]) -> bool:
+    # Recognize incomplete headers to report invalid lines instead of silently skipping a price table.
+    return "code" in columns and len(BOARD_REQUIRED_FIELDS.intersection(columns)) >= 2
+
+
+def add_board_line(result: BoardExtraction, codes: Counter[str], cells: dict, location: str) -> None:
+    code = text_cell(cells.get("code"))
+    designation = text_cell(cells.get("designation"))
+    if label(code) in TOTAL_LABELS or (not code and label(designation) in TOTAL_LABELS):
+        return
+    if not code and cells.get("unit_price") in ("", None) and cells.get("quantity") in ("", None):
+        return
+    if code:
+        codes[normalize_code(code)] += 1
+    try:
+        line = BoardLine(
+            code=code, designation=(designation or "")[:512] or None,
+            unit=(text_cell(cells.get("unit")) or "")[:50] or None,
+            quantity=parse_decimal(cells.get("quantity")), unit_price=read_amount(cells.get("unit_price")),
+        )
+    except ValidationError:
+        if len(result.issues) < MAX_LINES:
+            result.issues.append(f"{location}. Vérifiez le code, la quantité et le prix unitaire HT.")
+        return
+    if len(result.lines) >= MAX_LINES:
+        raise DocumentReadError(f"Le bordereau dépasse la limite de {MAX_LINES} lignes.")
+    result.lines.append(line)
 
 
 def extract_xlsx(content: bytes) -> ExtractionResult:

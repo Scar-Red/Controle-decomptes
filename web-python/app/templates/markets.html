@@ -2,7 +2,7 @@
 {% block title %}Marchés · Contrôle des décomptes{% endblock %}
 {% block content %}
 <header class="page-heading">
-    <h1 id="markets-title">Marchés</h1>
+    <h1 id="markets-title">{{ 'Marchés' if can_create else 'Marchés affectés' }}</h1>
     {% if can_create %}<a class="button" href="/marches/creer">Nouveau marché</a>{% endif %}
 </header>
 

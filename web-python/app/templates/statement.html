@@ -16,7 +16,7 @@
 } %}
 {% set act = '/decomptes/' ~ statement.id %}
 {% set line_results = findings_by_line or {} %}
-{% set price_rules = ('RM-01', 'RM-02', 'RM-03') %}
+{% set contract_rules = ('RM-01', 'RM-02', 'RM-03', 'RM-09') %}
 {% set controls_complete = checked|default(statement.status in ['CONFORME', 'VALIDE']) %}
 {% set invoice_conforme = invoice and invoice.status == 'CONFORME' and not invoice_difference %}
 {% set approval_available = statement.status in ['CONFORME','EN_ALERTE'] and declared_totals and invoice_conforme %}
@@ -29,7 +29,6 @@
             {{ ui.badge(statement.status) }}
         </div>
         <h1>Décompte {{ ui.period(statement.period) }}</h1>
-        {% if user.can_create_market %}<p class="summary">Consultation du contrôle effectué par le Bureau d’ordre.</p>{% endif %}
         {% if statement.superseded_at %}<p class="summary">Version remplacée le {{ ui.date(statement.superseded_at, true) }}.</p>{% endif %}
     </div>
     <div class="actions">
@@ -81,7 +80,7 @@
             <caption class="sr-only">Prestations extraites du décompte</caption>
             <thead><tr>
                 <th scope="col"><span class="sr-only">Ligne</span></th>
-                <th scope="col">1. Prix du bordereau</th>
+                <th scope="col">1. Quantité et prix HT du bordereau</th>
                 <th scope="col">2. Quantités et montant HT</th>
                 {% for field, label, numeric in columns %}<th scope="col" {% if numeric %}class="right"{% endif %}>{{ label }}</th>{% endfor %}
             </tr></thead>
@@ -91,8 +90,8 @@
             {% set findings = line_results.get(row, line_results.get(row|string, [])) %}
             <tr data-tone="{{ ui.row_tone(findings, controls_complete) }}">
                 <th scope="row" class="number">{{ row }}</th>
-                <td class="findings-cell">{{ report.inline_findings(findings|selectattr('rule', 'in', price_rules)|list, field_labels, controls_complete) }}</td>
-                <td class="findings-cell">{{ report.inline_findings(findings|rejectattr('rule', 'in', price_rules)|list, field_labels, controls_complete) }}</td>
+                <td class="findings-cell">{{ report.inline_findings(findings|selectattr('rule', 'in', contract_rules)|list, field_labels, controls_complete) }}</td>
+                <td class="findings-cell">{{ report.inline_findings(findings|rejectattr('rule', 'in', contract_rules)|list, field_labels, controls_complete) }}</td>
                 {% for field, label, numeric in columns %}
                 <td class="{{ 'right number' if numeric else 'wrap' }}">{{ ui.decimal(line[field]) if numeric else (line[field] or '—') }}</td>
                 {% endfor %}

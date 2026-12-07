@@ -13,6 +13,7 @@ MAX_IMAGE_PIXELS = 32_000_000
 IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
 DOCUMENT_ACCEPT = ",".join((".pdf", *IMAGE_FORMATS))
 DOCUMENT_FORMATS = "PDF, JPG, JPEG ou PNG"
+BOARD_ACCEPT = ".xlsx"
 
 
 class Upload(Protocol):
@@ -32,11 +33,13 @@ class StoredFile:
     size: int = 0
 
 
-def validate_document(upload: Upload) -> str:
+def validate_document(upload: Upload, *, workbook: bool = False) -> str:
     """Check the document format and return a safe filename for transmission or storage."""
     original = (upload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
     stem, extension = Path(original).stem, Path(original).suffix.lower()
-    if extension != ".pdf" and extension not in IMAGE_FORMATS:
+    if workbook and extension != BOARD_ACCEPT:
+        raise FileError("Sélectionnez un bordereau Excel au format .xlsx.")
+    if not workbook and extension != ".pdf" and extension not in IMAGE_FORMATS:
         raise FileError(f"Sélectionnez un document {DOCUMENT_FORMATS}.")
 
     upload.file.seek(0)
@@ -44,7 +47,10 @@ def validate_document(upload: Upload) -> str:
         if upload.file.seek(0, 2) > MAX_FILE_SIZE:
             raise FileError("Un document ne peut pas dépasser 20 Mio.")
         upload.file.seek(0)
-        if extension == ".pdf":
+        if workbook:
+            if upload.file.read(4) != b"PK\x03\x04":
+                raise FileError("Le contenu du fichier ne correspond pas à un classeur XLSX.")
+        elif extension == ".pdf":
             if b"%PDF-" not in upload.file.read(1024):
                 raise FileError("Le contenu du fichier ne correspond pas à son format.")
         else:
@@ -81,8 +87,8 @@ class FileStore:
     def delete(self, relative: str) -> None:
         self.open_path(relative).unlink(missing_ok=True)
 
-    def save(self, upload: Upload, directory: str = "decomptes") -> StoredFile:
-        name = validate_document(upload)
+    def save(self, upload: Upload, directory: str = "decomptes", *, workbook: bool = False) -> StoredFile:
+        name = validate_document(upload, workbook=workbook)
         relative = f"{directory}/{uuid4()}{Path(name).suffix}"
         path = self.open_path(relative)
         checksum = hashlib.sha256()
