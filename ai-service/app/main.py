@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from .billing_extraction import build_invoice, extract_invoice
+from .billing_extraction import extract_invoice
 from .checks import check
 from .extraction import DocumentReadError, extract_board, extract_xlsx
 from .glm_ocr import GlmOcrError
@@ -75,6 +75,12 @@ def read_with_glm(
     file: Annotated[UploadFile, File()], profile: ExtractionProfile = "texte", allow_fallback: bool = False,
 ) -> DocumentOcrResult:
     content, extension = read_upload(file)
+    if profile == "facture" and allow_fallback:
+        return DocumentOcrResult(engine="Lecture locale", profile=profile, result=extract_invoice(content, extension))
+    if profile == "decompte" and allow_fallback and extension == ".pdf":
+        return DocumentOcrResult(
+            engine="Lecture locale", profile=profile, result=extract_statement(content, extension, preview_seconds=GLM_PREVIEW_SECONDS),
+        )
     fallback = allow_fallback and extension in IMAGE_FORMATS
     seconds = GLM_PREVIEW_SECONDS
     if fallback:
@@ -97,14 +103,12 @@ def read_with_glm(
             )
     except GlmOcrError as error:
         if fallback and error.status_code in (502, 504) and (text := image_fallback_text(content, extension)):
-            issues = [f"{error} La transcription de secours fournit des valeurs à vérifier sur l’original."]
-            result = (
-                build_invoice((([line] for line in text.splitlines()),), issues)
-                if profile == "facture" else
-                TextExtraction(pages=[TextPage(page=1, text=text)], issues=issues)
-            )
             return DocumentOcrResult(
-                engine="Tesseract", profile=profile, result=result,
+                engine="Tesseract", profile=profile,
+                result=TextExtraction(
+                    pages=[TextPage(page=1, text=text)],
+                    issues=[f"{error} La transcription de secours fournit du texte à vérifier sur l’original."],
+                ),
             )
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     return DocumentOcrResult(profile=profile, result=result)
@@ -115,7 +119,7 @@ def extract(file: Annotated[UploadFile, File()], legacy_xlsx: LegacyXlsx = False
     content, extension = read_upload(file, DOCUMENT_EXTENSIONS | {".xlsx"} if legacy_xlsx else DOCUMENT_EXTENSIONS)
     if extension == ".xlsx":
         return extract_xlsx(content)
-    return extract_statement(content, extension)
+    return extract_statement(content, extension, preview_seconds=GLM_PREVIEW_SECONDS)
 
 
 @app.post("/extract-invoice", response_model=InvoiceExtraction, responses=UPLOAD_ERRORS)

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_board_table.html" import board_table %}
 {% block title %}{{ market.reference }} · Contrôle des décomptes{% endblock %}
 {% block content %}
 <header class="page-heading">
@@ -67,23 +68,7 @@
         </div>
         {% endif %}
         {% if board.lines %}
-        <div class="table-scroll" role="region" tabindex="0" aria-label="Prestations du bordereau version {{ board.number }}">
-            <table>
-                <caption class="sr-only">Prestations du bordereau version {{ board.number }}</caption>
-                <thead><tr><th scope="col">Code</th><th scope="col">Désignation</th><th scope="col">Unité</th><th scope="col" class="right">Quantité contractuelle</th><th scope="col" class="right">Prix unitaire HT</th></tr></thead>
-                <tbody>
-                {% for line in board.lines %}
-                <tr>
-                    <th scope="row" class="mono">{{ line.code }}</th>
-                    <td class="wrap">{{ line.designation or '—' }}</td>
-                    <td>{{ line.unit or '—' }}</td>
-                    <td class="right number">{{ ui.decimal(line.quantity) }}</td>
-                    <td class="right number">{{ ui.decimal(line.unit_price) }}</td>
-                </tr>
-                {% endfor %}
-                </tbody>
-            </table>
-        </div>
+        {{ board_table(board.lines, 'Prestations du bordereau version ' ~ board.number, false, total_ht=board.total_ht) }}
         {% else %}
         <p class="empty">Aucune prestation enregistrée dans cette version.</p>
         {% endif %}

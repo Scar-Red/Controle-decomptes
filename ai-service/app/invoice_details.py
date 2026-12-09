@@ -3,25 +3,32 @@ from datetime import datetime
 
 from pydantic import ValidationError
 
-from .extraction import label, read_amount
+from .extraction import DASHES, label, read_amount
 from .schemas import InvoiceItem
 
 
-NUMBER_LABEL = r"(?:n\s*[°ºo.]|numéro|numero)\s*(?:de\s+)?facture"
+NUMBER_LABEL = r"(?:n\s*[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture"
 DATE_VALUE = r"(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})"
-IDENTITY_HEADER = re.compile(rf"code\s+{NUMBER_LABEL}\s+date(?: de facture)?", re.IGNORECASE)
+CODE_LABEL = r"code(?:\s+(?:du\s+)?march[ée])?"
+DATE_LABEL = r"date(?:\s+(?:de\s+(?:la\s+)?facture|d['’]émission))?"
+IDENTITY_HEADER = re.compile(rf"{CODE_LABEL}\s+{NUMBER_LABEL}\s+{DATE_LABEL}", re.IGNORECASE)
 IDENTITY_VALUES = re.compile(rf"(\S+)\s+(\S+)\s+({DATE_VALUE})")
 DOCUMENT_TITLE = re.compile(r"facture(?:\s+(?:de\s+)?travaux)?", re.IGNORECASE)
 LEADING_CLIENT = re.compile(r"client\s*[:：]\s*(.*)", re.IGNORECASE)
-CLIENT_FIELDS = {"projet": "project", "ice": "client_ice", "adresse": "client_address"}
+CLIENT_FIELDS = {"projet": "project", "ice": "client_ice", "adresse": "client_address", "naturedestravaux": "works_scope"}
 INVOICE_IDENTITY = {
-    "code": r"code(?:\s+(?:du\s+)?marché)?",
+    "code": CODE_LABEL,
     "number": NUMBER_LABEL,
-    "date": r"date(?:\s+de\s+facture)?",
+    "date": DATE_LABEL,
 }
-ITEM_HEADER = re.compile(r"d[ée]signation\s+montant\s+(?:h\.?\s*t\.?|hors taxes)", re.IGNORECASE)
+ITEM_HEADER = re.compile(
+    r"(?:d[ée]signation|description)(?: des (?:travaux|prestations))?\s+.*"
+    r"(?:montant|prix total|total)\s+(?:h\.?\s*t\.?|hors taxes)(?:\s*\(?(?:DH|MAD)\)?)?",
+    re.IGNORECASE,
+)
 ITEM_AMOUNT = re.compile(
-    r"(?<!\S)([-+−]?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.]\d{1,6})?)\s*(?:DH[S]?|MAD)?$",
+    rf"(?<!\S)([-+−]?\s*(?:\d{{1,3}}(?:[ .\u00a0\u202f]\d{{3}})+|\d+)(?:[,.]\d{{1,6}})?"
+    rf"|[{re.escape(''.join(sorted(DASHES)))}])\s*(?:DH[S]?|MAD)?$",
     re.IGNORECASE,
 )
 TOTAL_PREFIXES = ("total", "soustotal", "tva", "restearegl", "resteapayer", "arrete", "netapayer")
@@ -52,10 +59,13 @@ def invoice_identity(lines: list[str]) -> dict[str, str]:
             in_client = False
         elif IDENTITY_HEADER.fullmatch(text):
             in_client = False
-            if index + 1 < len(lines) and (values := IDENTITY_VALUES.fullmatch(lines[index + 1])):
-                result.update(code=values[1][:100], number=values[2][:100])
-                if date := printed_date(values[3]):
-                    result["date"] = date
+            for count in (1, 2, 3):
+                group = " ".join(lines[index + 1:index + 1 + count])
+                if values := IDENTITY_VALUES.fullmatch(group):
+                    result.update(code=values[1][:100], number=values[2][:100])
+                    if date := printed_date(values[3]):
+                        result["date"] = date
+                    break
         elif ITEM_HEADER.fullmatch(text):
             in_client = False
         elif in_client:
@@ -69,11 +79,20 @@ def invoice_identity(lines: list[str]) -> dict[str, str]:
                 result.setdefault("works_scope", text[:512])
 
         for field, marker in INVOICE_IDENTITY.items():
-            if match := re.fullmatch(rf"{marker}\s*:\s*(.+)", text, re.IGNORECASE):
-                value = printed_date(match[1]) if field == "date" else match[1][:100]
+            if match := re.fullmatch(rf"{marker}(?:\s*[:：]\s*|\s+|$)(.*)", text, re.IGNORECASE):
+                raw = match[1].strip()
+                if not raw and index + 1 < len(lines):
+                    raw = lines[index + 1]
+                value = printed_date(raw) if field == "date" else identifier(raw)
                 if value is not None:
                     result.setdefault(field, value)
     return result
+
+
+def identifier(value: str) -> str | None:
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", value) and any(char.isdigit() for char in value):
+        return value
+    return None
 
 
 def invoice_items(lines: list[str]) -> list[InvoiceItem]:
@@ -85,6 +104,8 @@ def invoice_items(lines: list[str]) -> list[InvoiceItem]:
             in_items = True
             pending.clear()
         elif in_items and label(text).startswith(TOTAL_PREFIXES):
+            if pending:
+                items.append(InvoiceItem(designation=" ".join(pending)[:1000]))
             in_items = False
             pending.clear()
         elif in_items:
@@ -99,6 +120,8 @@ def invoice_items(lines: list[str]) -> list[InvoiceItem]:
                     items.append(InvoiceItem(designation=designation[:1000], amount_ht=read_amount(amount[1])))
                 except ValidationError:
                     items.append(InvoiceItem(designation=designation[:1000]))
+    if pending:
+        items.append(InvoiceItem(designation=" ".join(pending)[:1000]))
     return items
 
 

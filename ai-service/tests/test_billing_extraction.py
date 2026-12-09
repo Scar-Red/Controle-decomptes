@@ -3,7 +3,9 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook
 
-from app.billing_extraction import build_invoice
+from app.billing_extraction import build_invoice, extract_invoice
+from app.glm_ocr import output_rows
+from app.pdf_extraction import PageRows
 
 from test_api import client, pdf
 
@@ -103,6 +105,45 @@ def test_invoice_extracts_work_details_from_the_scanned_layout():
     }
 
 
+def test_invoice_mixed_ocr_keeps_text_around_tables_and_amounts_on_next_line():
+    rows = output_rows(
+        "CLIENT : Entreprise exemple\n"
+        "<table><tr><th>CODE MARCHÉ</th><th>N° DE LA FACTURE</th><th>DATE D’ÉMISSION</th></tr></table>\n"
+        "BAT123\nF003\n26/06/2025\n"
+        "<table><tr><th>Désignation des travaux</th><th>Montant H.T. (DH)</th></tr>"
+        "<tr><td>Terrassement</td><td>5 000,00</td></tr></table>\n"
+        "TOTAL HT\n5 000,00 DH\nTVA 20 %\n1 000,00 DH\nNET À RÉGLER TTC\n6 000,00 DH",
+        table=False,
+    )
+    result = build_invoice([rows], [])
+    assert result.details.client == "Entreprise exemple"
+    assert (result.details.code, result.details.number, result.details.date) == ("BAT123", "F003", "26/06/2025")
+    assert result.items[0].designation == "Terrassement"
+    assert result.fields.model_dump(mode="json") == {
+        "amount_ht": "5000.00", "vat_rate": "20", "vat_amount": "1000.00", "amount_ttc": "6000.00",
+    }
+
+
+def test_invoice_recovery_completes_partial_page_reads_without_overwriting_values(monkeypatch):
+    def pages(*_, use_glm, **kwargs):
+        if use_glm:
+            yield 1, PageRows(cells=[["CLIENT : Entreprise exemple"], ["TVA 20 %"]]), "GLM-OCR"
+            yield 2, PageRows(cells=[["TOTAL HT : 5 000,00 DH"]]), "GLM-OCR"
+        else:
+            yield 1, PageRows(cells=[["N° facture :", "F003"], ["Date :", "26/06/2025"]]), "Tesseract"
+            yield 2, PageRows(cells=[
+                ["TOTAL HT", "5001,00"], ["TVA", "1", "000,00"], ["RESTE A REGLER TTC", "6000,00"],
+            ]), "Tesseract"
+
+    monkeypatch.setattr("app.billing_extraction.document_pages", pages)
+    result = extract_invoice(b"fixture", ".pdf")
+    assert result.details.client == "Entreprise exemple" and result.details.number == "F003"
+    assert result.fields.model_dump(mode="json") == {
+        "amount_ht": "5000.00", "vat_rate": "20", "vat_amount": "1000.00", "amount_ttc": "6000.00",
+    }
+    assert any("Page 2" in issue and "Tesseract" in issue for issue in result.issues)
+
+
 def test_bordereau_excludes_duplicate_and_invalid_contract_rows():
     content = workbook_bytes([
         ("Unité", "Désignation", "Prix unitaire HT", "Code", "Quantité prévue"),
@@ -140,14 +181,29 @@ def test_bordereau_accepts_the_supplied_workbook_headers_without_a_unit_column()
     result = upload("/extract-board", workbook_bytes([
         ("Code", "Désignation", "Quantité", "Prix unitaire (DH)", "Montant total (DH)"),
         ("E1-1", "Terrassement", "7 325,00", 65, 476125),
-        (None, "TOTAL GÉNÉRAL", None, None, "=SUM(E2:E2)"),
+        (None, "TOTAL GÉNÉRAL", None, None, 476125.0000000004),
     ]))
     assert result == {
         "lines": [{
             "code": "E1-1", "designation": "Terrassement", "unit": None, "quantity": "7325.00", "unit_price": "65",
+            "amount_ht": "476125",
         }],
         "issues": [],
+        "total_ht": "476125.000000",
     }
+
+
+def test_bordereau_keeps_complete_reference_lines_when_optional_amounts_are_unreadable():
+    result = upload("/extract-board", workbook_bytes([
+        ("Code", "Désignation", "Quantité", "Prix unitaire (DH)", "Montant total (DH)"),
+        ("E1-1", "Terrassement", 1, 65, "illisible"),
+        (None, "TOTAL GÉNÉRAL", None, None, "=SUM(E2:E2)"),
+    ]))
+    assert result["issues"] == []
+    assert result["lines"][0]["unit_price"] == "65"
+    assert "amount_ht" not in result["lines"][0] and "total_ht" not in result
+    assert any("ligne 2" in warning for warning in result["warnings"])
+    assert any("valeur du total général" in warning for warning in result["warnings"])
 
 
 def test_bordereau_accepts_a_workbook_with_only_the_three_required_columns():
@@ -159,6 +215,22 @@ def test_bordereau_accepts_a_workbook_with_only_the_three_required_columns():
         "lines": [{"code": "X1", "designation": None, "unit": None, "quantity": "0", "unit_price": "0"}],
         "issues": [],
     }
+
+
+def test_isolated_dashes_in_workbook_and_invoice_numeric_cells_are_zero():
+    board = upload("/extract-board", workbook_bytes([
+        ("Code", "Quantité", "Prix unitaire HT"),
+        ("X1", "—", "- DH"),
+        ("X2", None, 10),
+    ]))
+    assert [(line["code"], line["quantity"], line["unit_price"]) for line in board["lines"]] == [("X1", "0", "0")]
+    assert len(board["issues"]) == 1
+    invoice = build_invoice([[
+        ["Désignation", "Montant HT"], ["Fournitures", "-"],
+        ["Total HT", "—"], ["TVA 20 %", "–"], ["Total TTC -"],
+    ]], [])
+    assert (invoice.fields.amount_ht, invoice.fields.vat_amount, invoice.fields.amount_ttc) == (0, 0, 0)
+    assert invoice.items[0].amount_ht == 0
 
 
 @pytest.mark.parametrize(("filename", "status"), [

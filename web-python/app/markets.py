@@ -67,7 +67,7 @@ def market_details(values: dict[str, str]) -> dict:
     return details
 
 
-def extract_board(store: FileStore, original: StoredFile) -> list[dict]:
+def extract_board(store: FileStore, original: StoredFile) -> tuple[list[dict], Decimal | None]:
     try:
         result = DocumentControl(store).extract_board(original)
     except DocumentControlError as error:
@@ -87,7 +87,16 @@ def extract_board(store: FileStore, original: StoredFile) -> list[dict]:
     if issues:
         summary = " ".join(" ".join(issue.split())[:220] for issue in issues[:3])
         raise MarketError("file", f"Corrigez le bordereau avant de créer le marché. {summary}")
-    return board_lines(rows)
+    return board_lines(rows), optional_board_amount(result.get("total_ht"))
+
+
+def optional_board_amount(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    amount = decimal_string(value)
+    if amount is None:
+        raise MarketError("file", "L’extraction du bordereau a renvoyé un montant illisible.")
+    return Decimal(amount)
 
 
 def optional_board_text(value: object, limit: int) -> str:
@@ -123,6 +132,7 @@ def board_lines(rows: list[dict]) -> list[dict]:
         lines.append({
             "code": code, "designation": optional_board_text(row.get("designation"), 512),
             "unit": optional_board_text(row.get("unit"), 50), "quantity": Decimal(quantity), "unit_price": Decimal(price),
+            "amount_ht": optional_board_amount(row.get("amount_ht")),
         })
     return lines
 
@@ -133,7 +143,7 @@ def create_market(
     try:
         if db.scalar(select(Marche.id).where(Marche.reference == details["reference"])) is not None:
             raise MarketError("reference", "Un marché existe déjà avec ce code.")
-        lines = extract_board(store, original)
+        lines, total_ht = extract_board(store, original)
         market = Marche(**details)
         db.add(market)
         db.flush()
@@ -142,6 +152,7 @@ def create_market(
             marche_id=market.id,
             number=1,
             effective_on=market.starts_on,
+            total_ht=total_ht,
             source_file_path=original.path,
             source_file_name=original.name,
             source_sha256=original.sha256,

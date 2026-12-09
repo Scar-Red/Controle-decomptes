@@ -33,7 +33,7 @@ STATUSES = (
     "A_CORRIGER", "BLOQUE", "EN_ALERTE", "CONFORME", "VALIDE", "REJETE",
 )
 MARKET_FIELDS = ("reference", "name", "client", "prestataire", "amount_ht", "starts_on", "due_on", "bureau_id")
-LINE_FIELDS = ("code", "designation", "unit", *NUMERIC_FIELDS, "page")
+LINE_FIELDS = ("code", "family", "subfamily", "designation", "unit", *NUMERIC_FIELDS, "page")
 SEVERITY_ORDER = {"BLOCAGE": 1, "ERREUR": 2, "ECART": 3, "ALERTE": 4, "REVUE": 5}
 PAGE_SIZE = 20
 RecordId = Annotated[int, Path(ge=1, le=2**63 - 1)]

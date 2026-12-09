@@ -1,0 +1,34 @@
+{% import "_macros.html" as ui %}
+{% macro board_table(lines, caption, show_caption=true, total_ht=none) %}
+{% set has_unit = lines|selectattr('unit')|list|length > 0 %}
+{% set has_amount = lines|selectattr('amount_ht', 'defined')|rejectattr('amount_ht', 'none')|list|length > 0 %}
+<div class="table-scroll" role="region" tabindex="0" aria-label="{{ caption }}">
+    <table>
+        <caption{% if not show_caption %} class="sr-only"{% endif %}>{{ caption }}</caption>
+        <thead>
+            <tr><th scope="col">Code</th><th scope="col">Désignation</th>
+                {% if has_unit %}<th scope="col">Unité</th>{% endif %}
+                <th scope="col" class="right">Quantité contractuelle</th><th scope="col" class="right">Prix unitaire HT (DH)</th>
+                {% if has_amount %}<th scope="col" class="right">Montant total HT (DH)</th>{% endif %}</tr>
+        </thead>
+        <tbody>
+        {% for line in lines %}
+            <tr>
+                <th scope="row" class="mono">{{ line.code }}</th>
+                <td class="wrap">{{ line.designation or '—' }}</td>
+                {% if has_unit %}<td>{{ line.unit or '—' }}</td>{% endif %}
+                <td class="right number">{{ ui.decimal(line.quantity) }}</td>
+                <td class="right number">{{ ui.decimal(line.unit_price) }}</td>
+                {% if has_amount %}<td class="right number">{{ ui.decimal(line.amount_ht) }}</td>{% endif %}
+            </tr>
+        {% endfor %}
+        </tbody>
+        {% if total_ht is not none %}
+        <tfoot>
+            <tr><th scope="row" colspan="{{ 3 + has_unit|int + has_amount|int }}">Total général du bordereau (DH)</th>
+                <td class="right number">{{ ui.decimal(total_ht) }}</td></tr>
+        </tfoot>
+        {% endif %}
+    </table>
+</div>
+{% endmacro %}

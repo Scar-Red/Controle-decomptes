@@ -114,13 +114,21 @@ Exécutez toutes les cellules du premier notebook. Avec le formulaire de dépôt
 
 La cellule de paramètres du premier notebook permet de lancer une série de décomptes. Le bordereau est lu une fois et le résultat de chaque décompte sert de référence au fichier suivant. Les résultats de la série se retrouvent dans `rapport_serie`. Videz `chemins_decomptes` et les chemins individuels pour afficher le formulaire de dépôt, ou activez `mode_demo = True` pour essayer le circuit avec des pièces fictives.
 
-### Test d’extraction dans la plateforme
+### Extraction de documents dans la plateforme
 
-Ouvrez [Test d’extraction](http://localhost:8000/tests/extraction) avec le compte du Bureau d’ordre. Vous pouvez tester les profils **Texte libre**, **Décompte** et **Facture**.
+Le Bureau d’ordre peut ouvrir [Extraction de documents](http://localhost:8000/tests/extraction) et choisir **Texte libre**, **Décompte**, **Facture** ou **Bordereau de prix**. La Direction du marché dispose du profil **Bordereau de prix** dans son menu **Extraction de bordereau**. L’aperçu d’un fichier Excel `.xlsx` affiche les prestations lues et les points à vérifier. Il utilise la même lecture que la création d’un marché, sans créer de dossier ni conserver le fichier.
 
-Le profil **Facture** utilise l’API du service documentaire local pour afficher le client, le projet, l’ICE, les références de la facture, la désignation des travaux et les montants lus. Le tableau compare la TVA calculée et le TTC attendu aux montants inscrits sur la facture. Ce test se fait à partir de la facture seule.
+Un bordereau doit fournir les colonnes **Code**, **Quantité** et **Prix unitaire (DH)** ou **Prix unitaire HT**. Les colonnes **Désignation**, **Unité** et **Montant total (DH)**, ainsi que la valeur de la ligne **TOTAL GÉNÉRAL**, sont reprises lorsqu’elles sont disponibles. Les montants figurent aussi dans le bordereau enregistré lors de la création du marché. Si une formule Excel n’a pas de valeur enregistrée dans le classeur, le total est signalé dans l’aperçu.
 
-Le test utilise **GLM-OCR** et affiche le résultat JSON. Pour une image, si le modèle dépasse son délai ou ne peut pas terminer, le test affiche le texte brut reconnu par **Tesseract**, avec le moteur utilisé et un point à vérifier. Avec le profil Docker GPU, GLM-OCR dispose de 160 secondes avant ce secours. Cochez **GLM-OCR uniquement pour les images** pour consacrer jusqu’à 10 minutes au modèle. Ce test ne crée aucun dossier.
+Le profil **Facture** utilise l’API du service documentaire local pour afficher le client, le projet, l’ICE, les références de la facture, la désignation des travaux et les montants lus. Le tableau compare la TVA calculée et le TTC attendu aux montants inscrits sur la facture. En mode automatique, le service privilégie le texte exploitable des PDF, lit les scans avec GLM-OCR et peut compléter les champs manquants avec Tesseract. Ce test se fait à partir de la facture seule.
+
+Le tableau **Décompte** utilise les colonnes Page, Code, Famille, Sous-famille, Désignation, Unité, Quantité du marché, Quantité précédente, Quantité du mois, Quantité cumulée, Prix unitaire HT et Montant HT. Famille, Sous-famille et Désignation sont reprises lorsqu’elles figurent sur l’original. Les variantes d’en-tête comme `S.Famille`, `P.U H.T.V.A` et `Montant H.T.V.A` sont reconnues. Une page sans en-tête peut reprendre la structure d’une page précédente du même PDF si ses lignes correspondent aux colonnes reconnues. Les totaux HT lus et les points à vérifier apparaissent sous le tableau. Le JSON de l’API reste accessible.
+
+Le service redresse les scans lorsqu’il peut déterminer leur orientation. Les tableaux denses peuvent être lus par sections, avec un délai d’OCR pouvant atteindre dix minutes par décompte multipage.
+
+Un tiret seul dans une cellule numérique est lu comme zéro. Une valeur négative conserve son signe, et une cellule vide ou illisible reste à vérifier. Les tableaux de bordereau, décompte et facture affichent les valeurs décimales avec deux chiffres après la virgule. Les données utilisées dans les calculs et dans le JSON conservent leur précision.
+
+Pour une image de décompte ou de texte libre, si GLM-OCR dépasse son délai ou ne peut pas terminer, le test affiche le texte brut reconnu par **Tesseract**, avec le moteur utilisé et un point à vérifier. Avec le profil Docker GPU, GLM-OCR dispose de 160 secondes avant ce secours. L’option **Mode OCR strict** utilise exclusivement GLM-OCR pour les factures et les images et donne jusqu’à 10 minutes au modèle sur la facture. Ce test ne crée aucun dossier.
 
 ```sh
 cd ai-service
@@ -134,4 +142,4 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Les tests du serveur web utilisent SQLite. Le démarrage Docker initialise le schéma compatible sur SQL Server. Utilisez `docker compose ps --all` pour vérifier les services, puis **Test d’extraction** pour vérifier la transcription avec GLM-OCR.
+Les tests du serveur web utilisent SQLite. Le démarrage Docker initialise le schéma compatible sur SQL Server. Utilisez `docker compose ps --all` pour vérifier les services, puis **Extraction de documents** pour vérifier la transcription avec GLM-OCR.

@@ -5,11 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from app.glm_ocr import load_transformers, output_rows
 from app.main import app
-from app.pdf_extraction import GLM_PREVIEW_SECONDS, Word, normalize_image
+from app.pdf_extraction import GLM_PREVIEW_SECONDS, PageRows, Word, normalize_image
+from app.statement_scan import png, rotate_scan, table_strips
 from test_api import pdf
 
 
@@ -257,6 +258,56 @@ def test_merged_cells_preserve_column_positions():
         "<tr><td>C</td><td>D</td></tr></table>",
         table=True,
     ) == [["A", "B", ""], ["", "C", "D"]]
+
+
+def test_statement_profile_keeps_classifications_and_reads_continuation_pages(monkeypatch):
+    header = [
+        "Code", "Famille", "S.Famille", "Désignation des ouvrages et des prix", "Unité", "Quantité",
+        "P.U H.T.V.A", "Quantité précédente", "Quantité du mois", "Quantité cumulée", "Montant H.T.V.A",
+    ]
+    first = ["B9-5", "Terrassements", "Fouilles", "Tranchées", "m³", "453,00", "80", "–", "1.045,48", "1045,48", "83.638,40"]
+    continuation = ["B9-6", "Terrassements", "Remblais", "Remblai", "m²", "35", "50", "11,10", "- 2,50", "8,60", "430"]
+    shorter_header = [cell for index, cell in enumerate(header) if index not in (1, 2, 3)]
+    shorter_line = [cell for index, cell in enumerate(first) if index not in (1, 2, 3)]
+
+    def pages(_content, _extension, usable, **_kwargs):
+        for number, cells in enumerate(([header, first], [continuation], [shorter_header, shorter_line]), start=1):
+            rows = PageRows(cells=cells)
+            assert usable(rows)
+            yield number, rows, "GLM-OCR"
+
+    monkeypatch.setattr("app.pdf_extraction.document_pages", pages)
+    with TestClient(app) as client:
+        response = client.post("/extract-document?profile=decompte&allow_fallback=true", files={"file": ("scan.pdf", scan())})
+    assert response.status_code == 200
+    result = response.json()["result"]
+    first, continuation, shorter = result["lines"]
+    assert [line["page"] for line in result["lines"]] == [1, 2, 3]
+    assert (first["family"], first["subfamily"], first["designation"]) == ("Terrassements", "Fouilles", "Tranchées")
+    assert (first["previous_quantity"], first["amount"]) == ("0", "83638.40")
+    assert continuation["month_quantity"] == "-2.50"
+    assert set(shorter).isdisjoint(("family", "subfamily")) and shorter["designation"] is None
+
+
+def test_dense_scan_is_rotated_and_split_on_rules():
+    with Image.new("RGB", (940, 1120), "white") as upright:
+        draw = ImageDraw.Draw(upright)
+        for y in range(112, 1000, 24):
+            draw.line((55, y, 885, y), fill="black", width=2)
+        sideways = png(upright.transpose(Image.Transpose.ROTATE_90))
+    strips = table_strips(rotate_scan(sideways, 90))
+    sizes = [Image.open(BytesIO(strip)).size for strip in strips]
+    assert len(sizes) == 3
+    assert all(width == 940 for width, _ in sizes) and sum(height for _, height in sizes) == 1120
+
+    with Image.new("RGB", (940, 1120), "white") as compact:
+        draw = ImageDraw.Draw(compact)
+        for y in range(112, 1000, 24):
+            draw.line((55, y, 879, y), fill="black", width=2)
+        for x in range(55, 880, 103):
+            draw.line((x, 112, x, 976), fill="black", width=2)
+        image = png(compact)
+    assert table_strips(image) == [image]
 
 
 def test_plain_board_preserves_designation_and_rejects_ambiguous_price():

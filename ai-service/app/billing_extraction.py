@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from .extraction import (
     CURRENCY,
+    DASHES,
     label,
     open_spreadsheet,
     parse_decimal,
@@ -21,7 +22,10 @@ from .schemas import InvoiceDetails, InvoiceExtraction, InvoiceFields
 INVOICE_LABELS = {
     key: label_info
     for label_info, names in {
-        ("amount_ht", 3): ("total HT", "total hors taxes", "montant total HT", "montant total hors taxes", "net HT", "net hors taxes", "total net HT"),
+        ("amount_ht", 3): (
+            "total HT", "total hors taxes", "montant total HT", "montant total hors taxes", "net HT",
+            "net hors taxes", "total net HT", "net à payer HT", "net à régler HT",
+        ),
         ("amount_ht", 2): ("base imposable", "sous-total HT", "montant hors taxes", "hors taxes"),
         ("amount_ht", 1): ("montant HT", "HT"),
         ("vat_rate", 3): ("taux TVA", "taux de TVA", "taux taxe"),
@@ -29,9 +33,10 @@ INVOICE_LABELS = {
         ("vat_amount", 2): ("TVA", "TVA due", "taxe sur la valeur ajoutée"),
         ("amount_ttc", 3): (
             "total TTC", "total toutes taxes comprises", "montant total TTC", "net TTC",
-            "total à payer", "net à payer", "reste à régler TTC", "reste à payer TTC",
+            "total à payer", "net à payer", "reste à régler TTC", "reste à payer TTC", "net à régler TTC",
+            "montant net à payer TTC", "total général TTC",
         ),
-        ("amount_ttc", 2): ("montant TTC", "TTC", "net à payer TTC"),
+        ("amount_ttc", 2): ("montant TTC", "TTC", "net à payer TTC", "reste à régler"),
     }.items()
     for key in map(label, names)
 }
@@ -43,6 +48,7 @@ INVOICE_FIELDS = {
 }
 RATE = re.compile(r"([+\-−]?\d+(?:[.,]\d+)?)\s*%")
 AMOUNT_START = re.compile(r"(?<!\w)[+\-−]?\d")
+AMOUNT_ROW = re.compile(rf"[{re.escape(''.join(sorted(DASHES)))}+\d.,%\s:;()]+")
 
 
 def invoice_markers(row: list) -> Iterator[tuple[int, str, int, str]]:
@@ -55,7 +61,8 @@ def invoice_markers(row: list) -> Iterator[tuple[int, str, int, str]]:
             continue
         direct = INVOICE_LABELS.get(label(CURRENCY.sub("", raw)))
         if direct:
-            yield index, *direct, ""
+            tail = CURRENCY.sub("", raw).rstrip().rsplit(maxsplit=1)[-1]
+            yield index, *direct, tail if tail in DASHES else ""
             continue
         amount = AMOUNT_START.search(raw)
         if amount:
@@ -68,18 +75,30 @@ def invoice_markers(row: list) -> Iterator[tuple[int, str, int, str]]:
 def invoice_candidates(rows: Iterable[list]) -> Iterator[tuple[str, int, Decimal]]:
     pending_columns = []
     for row in rows:
+        if all(value in ("", None) for value in row):
+            continue
         markers = list(invoice_markers(row))
         if pending_columns and not markers:
-            populated = [(field, rank, row[index]) for index, field, rank in pending_columns if index < len(row)]
-            for field, rank, value in populated:
-                yield from labeled_values(field, rank, [value])
+            if len(pending_columns) == 1:
+                _, field, rank = pending_columns[0]
+                values = [cell for cell in row if cell not in ("", None)]
+                text = CURRENCY.sub("", " ".join(str(cell) for cell in values)).strip()
+                if AMOUNT_ROW.fullmatch(text):
+                    yield from labeled_values(field, rank, values)
+            else:
+                for index, field, rank in pending_columns:
+                    if index < len(row):
+                        yield from labeled_values(field, rank, [row[index]])
         pending_columns = []
         for offset, (index, field, rank, inline) in enumerate(markers):
             next_index = markers[offset + 1][0] if offset + 1 < len(markers) else len(row)
             adjacent = [value for value in row[index + 1:next_index] if value not in ("", None)]
             values = [inline, *adjacent] if inline else adjacent
-            if values:
-                yield from labeled_values(field, rank, values)
+            readings = list(labeled_values(field, rank, values))
+            yield from readings
+            if len(markers) == 1 and not any(found == field for found, _, _ in readings):
+                if all(value in ("", None) for value in row[:index]):
+                    pending_columns = [(index, field, rank)]
         if len(markers) >= 2 and all(not inline for _, _, _, inline in markers):
             occupied = {index for index, _, _, _ in markers}
             if all(index in occupied or value in ("", None) for index, value in enumerate(row)):
@@ -87,6 +106,11 @@ def invoice_candidates(rows: Iterable[list]) -> Iterator[tuple[str, int, Decimal
 
 
 def labeled_values(field: str, rank: int, values: list) -> Iterator[tuple[str, int, Decimal]]:
+    if len(values) > 1 and all(isinstance(value, str) for value in values):
+        merged = " ".join(values)
+        amount = RATE.sub("", merged).strip(" \t:;()") if field == "vat_amount" else merged
+        if read_amount(amount) is not None:
+            values = [merged]
     for value in values:
         if isinstance(value, str) and field in ("vat_rate", "vat_amount"):
             for match in RATE.finditer(value):
@@ -126,19 +150,34 @@ def extract_invoice(
         with open_spreadsheet(content) as workbook:
             return build_invoice((spreadsheet_rows(sheet) for sheet in workbook.worksheets), issues, include_details=False)
 
-    def pages():
+    def pages(source_issues, *, recovery=False):
         for page, rows, used_ocr in document_pages(
             content, extension, lambda rows: any(invoice_candidates(invoice_rows(rows))), table=False, force_glm=force_glm,
-            preview_seconds=preview_seconds,
+            preview_seconds=preview_seconds, use_glm=not recovery,
         ):
             if used_ocr:
-                issues.append(f"Page {page} : valeurs issues de {used_ocr} à confirmer.")
+                source_issues.append(f"Page {page} : valeurs issues de {used_ocr} à confirmer.")
             yield invoice_rows(rows)
 
-    return build_invoice(pages(), issues)
+    candidates, details, items = collect_invoice(pages(issues))
+    if not force_glm and (
+        any(field not in candidates for field in ("amount_ht", "amount_ttc", "vat_amount"))
+        or any(field not in details for field in ("client", "code", "number", "date"))
+        or not items
+    ):
+        recovered_issues = []
+        extra, extra_details, extra_items = collect_invoice(pages(recovered_issues, recovery=True))
+        recovered_fields = {key: values for key, values in extra.items() if key not in candidates}
+        recovered_details = {key: value for key, value in extra_details.items() if key not in details}
+        if recovered_fields or recovered_details or (not items and extra_items):
+            issues.extend(issue for issue in recovered_issues if issue not in issues)
+            candidates.update(recovered_fields)
+            details.update(recovered_details)
+            items = items or extra_items
+    return invoice_result(candidates, details, items, issues)
 
 
-def build_invoice(sources: Iterable[Iterable[list]], issues: list[str], *, include_details: bool = True) -> InvoiceExtraction:
+def collect_invoice(sources: Iterable[Iterable[list]], *, include_details: bool = True):
     candidates = defaultdict(list)
     details = {}
     items = []
@@ -151,6 +190,14 @@ def build_invoice(sources: Iterable[Iterable[list]], issues: list[str], *, inclu
             items.extend(page_items)
         for field, rank, value in invoice_candidates(rows):
             candidates[field].append((rank, value))
+    return candidates, details, items
+
+
+def build_invoice(sources: Iterable[Iterable[list]], issues: list[str], *, include_details: bool = True) -> InvoiceExtraction:
+    return invoice_result(*collect_invoice(sources, include_details=include_details), issues)
+
+
+def invoice_result(candidates, details, items, issues) -> InvoiceExtraction:
     fields = InvoiceFields()
     for field, field_label in INVOICE_FIELDS.items():
         entries = candidates[field]

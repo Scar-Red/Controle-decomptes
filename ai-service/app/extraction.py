@@ -2,17 +2,17 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
 from unicodedata import normalize
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from .checks import CRITICAL_FIELDS, normalize_code
-from .schemas import Anomaly, BoardExtraction, BoardLine, ExtractionResult, Line, MAX_LINES, StatementTotal
+from .schemas import Anomaly, BoardExtraction, BoardLine, DecimalValue, ExtractionResult, Line, MAX_LINES, StatementTotal
 
 
 NUMERIC_FIELDS = CRITICAL_FIELDS[2:]
@@ -20,6 +20,7 @@ MAX_ROWS = 10000
 MAX_COLUMNS = 120
 MAX_UNCOMPRESSED_SIZE = 100 * 1024 * 1024
 CURRENCY = re.compile(r"^(?:MAD|DHS|DH|EUR|USD|€|\$)\s*|\s*(?:MAD|DHS|DH|EUR|USD|€|\$)$", re.IGNORECASE)
+DASHES = frozenset("-‐‑‒–—−")
 
 
 class DocumentReadError(ValueError):
@@ -37,19 +38,22 @@ ALIASES = {
     name: field
     for field, names in {
         "code": ("code", "code article", "code prestation", "code ouvrage", "n° prix", "n° de prix", "n° de poste"),
-        "designation": ("désignation", "désignation des travaux", "désignation des ouvrages", "libellé", "description", "prestation"),
+        "family": ("famille", "famille de travaux"),
+        "subfamily": ("s.famille", "sous-famille", "sous-famille de travaux"),
+        "designation": ("désignation", "désignation des travaux", "désignation des ouvrages", "désignation des ouvrages et des prix", "libellé", "description", "prestation"),
         "unit": ("unité", "unité de mesure", "u", "un", "u.m."),
-        "quantity": ("quantité", "quantité courante", "qté", "qte courante", "qté marché", "quantité marché", "quantité du marché"),
-        "previous_quantity": ("quantité précédente", "qté précédente", "qté préc", "quantité antérieure", "qte précédente", "quantités précédentes"),
-        "month_quantity": ("quantité du mois", "qté du mois", "qté mois", "quantité mois", "quantité mensuelle"),
-        "cumulative_quantity": ("quantité cumulée", "qté cumulée", "qté cumul", "quantité cumul", "cumul des quantités"),
-        "unit_price": ("pu", "pu ht", "pu ht dh", "pu dh ht", "prix", "prix unit", "prix unitaire", "prix unitaire ht", "prix unitaire hors taxes", "prix unitaire ht dh", "prix unitaire ht mad", "prix unitaire négocié"),
-        "amount": ("montant ht", "montant ht dh", "montant dh ht", "montant ht tva", "montant hors taxes", "montant h.t. cumulé", "montant cumulé ht", "montant total ht", "montant ht cumulé"),
+        "quantity": ("quantité", "quantité courante", "qté", "qte courante", "qté marché", "quantité marché", "quantité du marché", "quantité contractuelle"),
+        "previous_quantity": ("quantité précédente", "qté précédente", "qté préc", "quantité antérieure", "qte précédente", "quantités précédentes", "quantité cumulée précédente"),
+        "month_quantity": ("quantité du mois", "qté du mois", "qté mois", "quantité mois", "quantité mensuelle", "quantité de la période"),
+        "cumulative_quantity": ("quantité cumulée", "qté cumulée", "qté cumul", "quantité cumul", "cumul des quantités", "quantité cumulée à ce jour"),
+        "unit_price": ("pu", "pu ht", "pu htva", "pu ht dh", "pu dh ht", "prix", "prix unit", "prix unitaire", "prix unitaire ht", "prix unitaire htva", "prix unitaire hors taxes", "prix unitaire ht dh", "prix unitaire ht mad", "prix unitaire négocié"),
+        "amount": ("montant ht", "montant htva", "montant ht dh", "montant dh ht", "montant ht tva", "montant hors taxes", "montant h.t. cumulé", "montant cumulé ht", "montant total ht", "montant ht cumulé"),
     }.items()
     for name in map(label, names)
 }
 TOTAL_LABELS = {"total", "totalht", "totaux", "soustitre", "soustotal", "totalgeneral", "totalttc"}
 BOARD_REQUIRED_FIELDS = {"code", "quantity", "unit_price"}
+BOARD_AMOUNT_TYPE = TypeAdapter(DecimalValue)
 BOARD_ALIASES = ALIASES | {
     **{
         label(name): "quantity" for name in (
@@ -57,12 +61,14 @@ BOARD_ALIASES = ALIASES | {
         )
     },
     label("Prix unitaire (DH)"): "unit_price",
+    label("Montant total (DH)"): "amount",
+    label("Montant total HT (DH)"): "amount",
 }
 STATEMENT_FOOTERS = {
     **dict.fromkeys(("totalgeneral", "totalgeneralht", "totalgeneralhorstaxes"), "grand"),
     **dict.fromkeys((
         "total", "totalht", "totalhorstaxes", "totalhtdh", "totaldhht", "totalhtcumule",
-        "montanttotalht", "montanttotalhorstaxes", "totalhttva", "montanttotalhttva", "totaux",
+        "montanttotalht", "montanttotalhorstaxes", "totalhttva", "totalhtva", "montanttotalhttva", "montanttotalhtva", "totaux",
     ), "total"),
     **dict.fromkeys(("totalpage", "totalhtpage", "totaldelapage", "totaldelapageht", "soustotal", "soustotalht"), "page"),
     **dict.fromkeys(("totalttc", "totalgeneralttc", "montanttotalttc", "soustitre", "tva", "montanttva", "totaltva"), "ignore"),
@@ -71,7 +77,7 @@ Footer = tuple[str, int | None, Decimal | None]
 
 
 def is_table_header(columns: Mapping[str, int | None]) -> bool:
-    return "code" in columns and len(set(columns).intersection(NUMERIC_FIELDS)) >= 3
+    return columns.get("code") is not None and sum(columns.get(key) is not None for key in NUMERIC_FIELDS) >= 3
 
 
 def add_line(result: ExtractionResult, values: dict[str, object], source: dict) -> None:
@@ -85,10 +91,14 @@ def add_line(result: ExtractionResult, values: dict[str, object], source: dict) 
 
     parsed = {
         "code": text_cell(code),
+        "family": text_cell(values.get("family")),
+        "subfamily": text_cell(values.get("subfamily")),
         "designation": text_cell(designation),
         "unit": text_cell(values.get("unit")),
         "page": source.get("page"),
-        **{field: parse_decimal(values.get(field)) for field in NUMERIC_FIELDS},
+        **{field: parse_decimal(values.get(field)) for field in NUMERIC_FIELDS if field not in ("unit_price", "amount")},
+        "unit_price": read_amount(values.get("unit_price")),
+        "amount": read_amount(values.get("amount")),
     }
     try:
         line = Line.model_validate(parsed)
@@ -192,14 +202,18 @@ def text_cell(value: object) -> str | None:
 
 
 def parse_decimal(value: object) -> Decimal | None:
-    if type(value) in (int, float):
-        return Decimal(str(value))
+    if type(value) in (int, float, Decimal):
+        parsed = Decimal(str(value))
+        return parsed if parsed.is_finite() else None
     if not isinstance(value, str):
         return None
 
-    raw = normalize("NFKC", value).strip().replace("−", "-")
+    raw = normalize("NFKC", value).strip()
+    if raw in DASHES:
+        return Decimal(0)
+    raw = raw.replace("−", "-")
     sign = raw[:1] if raw.startswith(("-", "+")) else ""
-    magnitude = raw[len(sign):]
+    magnitude = raw[len(sign):].strip()
     separator = ""
     if "," in magnitude and "." in magnitude:
         separator = "," if magnitude.rindex(",") > magnitude.rindex(".") else "."
@@ -231,9 +245,16 @@ def read_amount(value: object) -> Decimal | None:
 def extract_board(content: bytes) -> BoardExtraction:
     result = BoardExtraction(lines=[], issues=[])
     codes: Counter[str] = Counter()
+    totals: dict[str, list[Decimal | None]] = {"grand": [], "total": []}
     with open_spreadsheet(content) as workbook:
         for sheet in workbook.worksheets:
             for number, cells in cell_table_rows(spreadsheet_rows(sheet), is_board_header, aliases=BOARD_ALIASES):
+                if footer := statement_footer(cells):
+                    scope, amount = footer
+                    if scope in totals and len(totals[scope]) < 2 and ("amount" in cells or amount is not None):
+                        raw = cells.get("amount")
+                        totals[scope].append(board_amount(raw if type(raw) is float and amount is not None else amount))
+                    continue
                 add_board_line(result, codes, cells, f"Feuille « {sheet.title} », ligne {number}")
     duplicates = {code for code, count in codes.items() if count > 1}
     if duplicates:
@@ -241,12 +262,32 @@ def extract_board(content: bytes) -> BoardExtraction:
         result.issues.append(f"{len(duplicates)} code(s) répété(s) dans le bordereau.")
     if not result.lines:
         result.issues.append("Renseignez une prestation avec les colonnes Code, Quantité et Prix unitaire (DH) ou Prix unitaire HT.")
+    declared_totals = totals["grand"] or totals["total"]
+    if len(declared_totals) > 1:
+        result.warnings.append("Plusieurs totaux HT figurent dans le bordereau. Vérifiez le total général.")
+    elif declared_totals:
+        result.total_ht = declared_totals[0]
+        if result.total_ht is None:
+            result.warnings.append("La valeur du total général est absente ou illisible dans le classeur.")
     return result
 
 
 def is_board_header(columns: Mapping[str, int | None]) -> bool:
     # Recognize incomplete headers to report invalid lines instead of silently skipping a price table.
     return "code" in columns and len(BOARD_REQUIRED_FIELDS.intersection(columns)) >= 2
+
+
+def board_amount(value: object) -> Decimal | None:
+    amount = parse_decimal(CURRENCY.sub("", value.strip()) if isinstance(value, str) else value)
+    if amount is None:
+        return None
+    if type(value) is float and amount.adjusted() < 12 and amount.as_tuple().exponent < -6:
+        # Excel formula caches may contain trailing digits from binary floating-point arithmetic.
+        amount = amount.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    try:
+        return BOARD_AMOUNT_TYPE.validate_python(amount)
+    except ValidationError:
+        return None
 
 
 def add_board_line(result: BoardExtraction, codes: Counter[str], cells: dict, location: str) -> None:
@@ -258,11 +299,13 @@ def add_board_line(result: BoardExtraction, codes: Counter[str], cells: dict, lo
         return
     if code:
         codes[normalize_code(code)] += 1
+    raw_amount = cells.get("amount")
+    amount_ht = board_amount(raw_amount)
     try:
         line = BoardLine(
             code=code, designation=(designation or "")[:512] or None,
             unit=(text_cell(cells.get("unit")) or "")[:50] or None,
-            quantity=parse_decimal(cells.get("quantity")), unit_price=read_amount(cells.get("unit_price")),
+            quantity=parse_decimal(cells.get("quantity")), unit_price=read_amount(cells.get("unit_price")), amount_ht=amount_ht,
         )
     except ValidationError:
         if len(result.issues) < MAX_LINES:
@@ -271,6 +314,8 @@ def add_board_line(result: BoardExtraction, codes: Counter[str], cells: dict, lo
     if len(result.lines) >= MAX_LINES:
         raise DocumentReadError(f"Le bordereau dépasse la limite de {MAX_LINES} lignes.")
     result.lines.append(line)
+    if raw_amount not in ("", None) and amount_ht is None:
+        result.warnings.append(f"{location}. Vérifiez le montant total de la prestation.")
 
 
 def extract_xlsx(content: bytes) -> ExtractionResult:
@@ -333,10 +378,7 @@ def cell_table_rows(
         if not cells:
             columns = {}
             continue
-        header: dict[str, int | None] = {}
-        for index, cell in enumerate(cells):
-            if field := aliases.get(label(cell)):
-                header[field] = None if field in header else index
+        header = cell_columns(cells, aliases)
         if has_header(header):
             columns = header
         elif columns:
@@ -344,3 +386,11 @@ def cell_table_rows(
                 field: cells[index] if index is not None and index < len(cells) else None
                 for field, index in columns.items()
             }
+
+
+def cell_columns(cells: Sequence[object], aliases: Mapping[str, str]) -> dict[str, int | None]:
+    header: dict[str, int | None] = {}
+    for index, cell in enumerate(cells):
+        if field := aliases.get(label(cell)):
+            header[field] = None if field in header else index
+    return header

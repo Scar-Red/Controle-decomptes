@@ -1,0 +1,49 @@
+{% import "_statement_macros.html" as report %}
+<div class="stack">
+    {% if statement_test.lines %}
+    <div class="table-scroll" role="region" aria-label="Prestations extraites du décompte" tabindex="0">
+        <table class="table-report">
+            <caption>Prestations extraites du décompte</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Ligne</th>
+                    {% for field, label, numeric in report.columns %}
+                    <th scope="col"{% if numeric %} class="right"{% endif %}>{{ label }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for line in statement_test.lines %}
+                <tr>
+                    <th scope="row" class="number">{{ loop.index }}</th>
+                    {% for field, label, numeric in report.columns %}
+                    <td class="{{ 'right number' if numeric else 'wrap' }}">{{ ui.decimal(line.get(field)) if numeric else (line.get(field) or '—') }}</td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="note">Aucune prestation reconnue. Vérifiez le tableau sur le document original.</p>
+    {% endif %}
+    {% if statement_test.totals %}
+    <div class="table-scroll" role="region" aria-label="Totaux HT extraits" tabindex="0">
+        <table>
+            <caption>Totaux HT extraits</caption>
+            <thead><tr><th scope="col">Périmètre</th><th scope="col" class="right">Montant HT (DH)</th></tr></thead>
+            <tbody>
+                {% for total in statement_test.totals %}
+                <tr><th scope="row">{{ 'Page ' ~ total.page if total.page is not none else 'Décompte entier' }}</th><td class="right number">{{ ui.decimal(total.amount_ht) }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if statement_test.issues %}
+    <section aria-label="Points à vérifier">
+        <h3>Points à vérifier</h3>
+        {{ report.inline_findings(statement_test.issues, report.field_labels) }}
+    </section>
+    {% endif %}
+</div>

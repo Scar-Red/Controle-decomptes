@@ -1,13 +1,25 @@
 {% import "_macros.html" as ui %}
+{% set columns = [
+    ('page', 'Page', false), ('code', 'Code', false), ('family', 'Famille', false), ('subfamily', 'Sous-famille', false),
+    ('designation', 'Désignation', false), ('unit', 'Unité', false),
+    ('quantity', 'Quantité du marché', true), ('previous_quantity', 'Quantité précédente', true),
+    ('month_quantity', 'Quantité du mois', true), ('cumulative_quantity', 'Quantité cumulée', true),
+    ('unit_price', 'Prix unitaire HT', true), ('amount', 'Montant HT', true)
+] %}
+{% set field_labels = {
+    'code':'Code','family':'Famille','subfamily':'Sous-famille','designation':'Désignation','unit':'Unité','quantity':'Quantité du marché',
+    'previous_quantity':'Quantité précédente','month_quantity':'Quantité du mois',
+    'cumulative_quantity':'Quantité cumulée','unit_price':'Prix unitaire HT','amount':'Montant HT'
+} %}
 
 {% macro finding_values(finding) -%}
 {% if finding.observed is defined and finding.observed is not none or finding.expected is defined and finding.expected is not none %}
 <dl class="definition-grid finding-note">
     {% if finding.observed is defined and finding.observed is not none %}
-    <div><dt>Observé</dt><dd>{{ ui.decimal(finding.observed) }}</dd></div>
+    <div><dt>Observé</dt><dd>{{ finding.observed if finding.rule in ('RM-01', 'RM-02') else ui.decimal(finding.observed) }}</dd></div>
     {% endif %}
     {% if finding.expected is defined and finding.expected is not none %}
-    <div><dt>Attendu</dt><dd>{{ ui.decimal(finding.expected) }}</dd></div>
+    <div><dt>Attendu</dt><dd>{{ finding.expected if finding.rule in ('RM-01', 'RM-02') else ui.decimal(finding.expected) }}</dd></div>
     {% endif %}
 </dl>
 {% endif %}
@@ -42,7 +54,7 @@
         <dl class="definition-grid">
             {% for key, label in [('line','Ligne du décompte'),('page','Page'),('worksheet','Feuille'),('row','Ligne source'),('difference','Écart'),('tolerance','Tolérance (DH)')] %}
             {% if source[key] is defined and source[key] is not none %}
-            <div><dt>{{ label }}</dt><dd>{{ ui.decimal(source[key]) }}</dd></div>
+            <div><dt>{{ label }}</dt><dd>{{ ui.decimal(source[key]) if key in ('difference', 'tolerance') else source[key] }}</dd></div>
             {% endif %}
             {% endfor %}
         </dl>

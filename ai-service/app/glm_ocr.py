@@ -136,9 +136,12 @@ class GlmOcr:
 
 
 class HtmlTables(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, preserve_text: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.tables: list[list[list[str]]] = []
+        self.preserve_text = preserve_text
+        self.ordered_rows: list[list[str]] = []
+        self.text_fragments: list[str] = []
         self.table: list[list[str]] | None = None
         self.row: dict[int, str] | None = None
         self.cell: list[str] | None = None
@@ -149,6 +152,7 @@ class HtmlTables(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "table":
+            self.flush_text()
             self.table, self.occupied, self.valid = [], {}, True
         elif tag == "tr" and self.table is not None:
             self.row = dict.fromkeys(self.occupied, "")
@@ -160,6 +164,15 @@ class HtmlTables(HTMLParser):
             self.rowspan = self.span(attributes.get("rowspan", "1"))
         elif tag == "br" and self.cell is not None:
             self.cell.append(" ")
+        elif tag == "br" and self.preserve_text and self.table is None:
+            self.text_fragments.append("\n")
+
+    def flush_text(self):
+        for line in "".join(self.text_fragments).splitlines():
+            line = " ".join(line.split()).replace("**", "").lstrip("# ")
+            if line and not line.startswith("```"):
+                self.ordered_rows.append([line])
+        self.text_fragments.clear()
 
     def span(self, value) -> int:
         if value is None or not re.fullmatch(r"[1-9][0-9]{0,2}", value) or int(value) > MAX_COLUMNS:
@@ -170,6 +183,8 @@ class HtmlTables(HTMLParser):
     def handle_data(self, data):
         if self.cell is not None:
             self.cell.append(data)
+        elif self.preserve_text and self.table is None:
+            self.text_fragments.append(data)
 
     def handle_endtag(self, tag):
         if tag in ("td", "th") and self.cell is not None and self.row is not None:
@@ -190,16 +205,23 @@ class HtmlTables(HTMLParser):
         elif tag == "table" and self.table is not None:
             if self.valid and self.table:
                 self.tables.append(self.table)
+                if self.preserve_text:
+                    self.ordered_rows.extend(self.table)
             self.table, self.row, self.cell = None, None, None
+        elif self.preserve_text and self.table is None and tag in {"p", "div", "h1", "h2", "li"}:
+            self.text_fragments.append("\n")
 
 
 def output_rows(content: str, *, table: bool) -> list[list[str]]:
     if len(content) > MAX_TEXT_CHARS:
         return []
-    parser = HtmlTables()
+    parser = HtmlTables(preserve_text=not table)
     if re.search(r"<table[\s>]", content, flags=re.IGNORECASE):
         parser.feed(content)
         parser.close()
+        if not table:
+            parser.flush_text()
+            return parser.ordered_rows
         rows: list[list[str]] = []
         for block in parser.tables:
             if rows:

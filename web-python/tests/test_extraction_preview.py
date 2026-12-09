@@ -67,23 +67,25 @@ def install_transport(monkeypatch, handler):
 @pytest.mark.parametrize(
     ("profile", "endpoint", "name", "file", "payload"),
     [
+        ("bordereau", "/extract-board", "bordereau.xlsx", XLSX, {
+            "lines": [{"code": "E1-1", "designation": "Terrassements", "unit": None, "quantity": "0", "unit_price": "65.555", "amount_ht": "0"}],
+            "issues": ["Vérifiez la ligne 5."],
+            "total_ht": "0.000000",
+        }),
         ("decompte", "/extract-document?profile=decompte&allow_fallback=true", "décompte.jpg", image_bytes("JPEG"), {
             "engine": "GLM-OCR", "profile": "decompte", "result": {
-                "lines": [{"code": "A102", "designation": "<script>exemple</script>", "unit_price": "250.00"}],
+                "lines": [{"code": "A102", "family": "Terrassements", "subfamily": "Fouilles", "designation": "<script>exemple</script>", "unit_price": "250", "month_quantity": "0"}],
                 "issues": [{"severity": "REVUE", "message": "À confirmer"}],
+            },
+        }),
+        ("facture", "/extract-document?profile=facture&allow_fallback=true", "facture.jpeg", image_bytes("JPEG"), {
+            "engine": "GLM-OCR", "profile": "facture", "result": {
+                "fields": {"amount_ht": "100.00", "vat_rate": "20", "amount_ttc": "120.00"}, "issues": [],
             },
         }),
         ("texte", "/extract-document?profile=texte", "document.pdf", PDF, {
             "engine": "GLM-OCR", "profile": "texte",
             "result": {"pages": [{"page": 1, "text": "Première ligne"}], "issues": []},
-        }),
-        ("facture", "/extract-document?profile=facture&allow_fallback=true", "facture.jpeg", image_bytes("JPEG"), {
-            "engine": "GLM-OCR", "profile": "facture", "result": {
-                "details": {"client": "Entreprise exemple", "code": "BAT12", "number": "F003"},
-                "items": [{"designation": "Travaux lot A", "amount_ht": "100.00"}],
-                "fields": {"amount_ht": "100.00", "vat_rate": "20", "vat_amount": "20", "amount_ttc": "119.99"},
-                "issues": [],
-            },
         }),
     ],
 )
@@ -94,7 +96,11 @@ def test_displays_ai_service_json_without_saving_original(preview_client, monkey
         assert file in request.read()
         return httpx.Response(200, json=payload)
 
-    token = csrf(preview_client.get(URL))
+    form = preview_client.get(URL)
+    assert "<h1 id=\"extraction-form-title\">Extraction de documents</h1>" in form.text
+    assert re.search(r'<span>Mode OCR strict</span>\s+<input type="checkbox" name="glm_only"', form.text)
+    assert "Testez la lecture" not in form.text
+    token = csrf(form)
     install_transport(monkeypatch, extract)
     response = preview_client.post(URL, data={"csrf_token": token, "profile": profile}, files={"file": (name, file)})
     assert response.status_code == 200
@@ -103,9 +109,19 @@ def test_displays_ai_service_json_without_saving_original(preview_client, monkey
     assert json.loads(html.unescape(raw_json)) == payload
     assert "<script>" not in raw_json
     assert name in response.text
+    if profile == "bordereau":
+        assert 'accept=".xlsx"' in response.text
+        assert re.search(r'<div id="strict-ocr"\s+hidden>', response.text)
+        assert "Prestations extraites du bordereau" in response.text
+        assert all(value in response.text for value in (">0,00<", ">65,56<", "Vérifiez la ligne 5."))
+        assert "Montant total HT (DH)" in response.text and "Total général du bordereau (DH)" in response.text
+        assert "<th scope=\"col\">Unité</th>" not in response.text
+    if profile == "decompte":
+        assert "Prestations extraites du décompte" in response.text
+        assert all(value in response.text for value in ("Terrassements", "Fouilles", ">0,00<", ">250,00<"))
     if profile == "facture":
-        for value in ("Entreprise exemple", "F003", "Travaux lot A", "Contrôle du TTC", "Bloqué"):
-            assert value in re.sub(r"<pre.*?</pre>", "", response.text, flags=re.DOTALL)
+        assert "Contrôle du TTC" in response.text
+        assert ">20,00<" in response.text and ">120,00<" in response.text
 
 
 def test_rejects_unsupported_files_and_missing_csrf(preview_client, monkeypatch):
@@ -121,6 +137,10 @@ def test_rejects_unsupported_files_and_missing_csrf(preview_client, monkeypatch)
     )
     assert response.status_code == 422
     assert response.text.count("ne correspond pas à son format") == 1
+    response = preview_client.post(URL, data={"csrf_token": token, "profile": "bordereau"},
+                                   files={"file": ("test.pdf", PDF)})
+    assert response.status_code == 422
+    assert "Sélectionnez un bordereau Excel au format .xlsx." in response.text
     response = preview_client.post(URL, data={"csrf_token": token, "profile": "texte"},
                                    files={"file": ("test.jpg", image_bytes("PNG"))})
     assert response.status_code == 422

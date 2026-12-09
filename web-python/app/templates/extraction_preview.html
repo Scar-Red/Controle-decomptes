@@ -1,10 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Test d’extraction · Contrôle des décomptes{% endblock %}
+{% from "_board_table.html" import board_table %}
+{% set workbook = selected_profile == 'bordereau' %}
+{% block title %}Extraction de documents · Contrôle des décomptes{% endblock %}
 {% block content %}
 <header class="page-heading">
     <div>
-        <h1 id="extraction-form-title">Test d’extraction</h1>
-        <p class="summary">Testez la lecture d’un document ou le calcul du TTC d’une facture seule.</p>
+        <h1 id="extraction-form-title">Extraction de documents</h1>
     </div>
 </header>
 
@@ -13,8 +14,8 @@
 {% endif %}
 
 <div class="stack">
-    <section class="panel" aria-labelledby="extraction-form-title">
-        <form action="/tests/extraction" method="post" enctype="multipart/form-data" class="panel-body stack">
+    <section class="panel extraction-form" aria-labelledby="extraction-form-title">
+        <form action="/tests/extraction" method="post" enctype="multipart/form-data" class="panel-body stack" data-pending="Extraction en cours…">
             {{ ui.token(csrf_token) }}
             <div class="field">
                 <label for="profile">Type de document</label>
@@ -25,45 +26,86 @@
                 </select>
                 {{ ui.field_error(validation, 'profile') }}
             </div>
-            {{ ui.input('file', 'Document', validation, values, 'file', true, accept=document_accept) }}
-            <p class="note">{{ document_formats }} · 20 Mio maximum.</p>
-            <label class="control-check">
-                <input type="checkbox" name="glm_only" value="1" {% if glm_only %}checked{% endif %}>
-                GLM-OCR uniquement pour les images
-            </label>
-            <button type="submit" class="button" id="extraction-submit">Extraire les données</button>
-            <span class="note" id="extraction-status" role="status"></span>
+            {{ ui.input('file', 'Document', validation, values, 'file', true, accept=board_accept if workbook else ocr_accept) }}
+            <p class="note" id="ocr-formats" {% if workbook %}hidden{% endif %}>{{ document_formats }} · 20 Mio maximum.</p>
+            <p class="note" id="board-format" {% if not workbook %}hidden{% endif %}>Classeur Excel (.xlsx) · 20 Mio maximum.</p>
+            <div id="strict-ocr" {% if workbook %}hidden{% endif %}>
+                <label class="control-check">
+                    <span>Mode OCR strict</span>
+                    <input type="checkbox" name="glm_only" value="1" {% if glm_only %}checked{% endif %} {% if workbook %}disabled{% endif %}>
+                </label>
+            </div>
+            <div class="action-list">
+                <button type="submit" class="button arrow-action" id="extraction-submit">Extraire les données</button>
+                <span class="note" id="extraction-status" role="status" data-submit-status></span>
+            </div>
         </form>
     </section>
 
     {% if extracted_json is defined %}
     <section class="panel" aria-labelledby="extraction-result-title">
         <header class="panel-head">
-            <h2 id="extraction-result-title">{% if invoice_test %}Résultat du test de facture{% else %}{{ 'Transcription de secours' if fallback_used else 'Résultat JSON' }}{% endif %}</h2>
+            <h2 id="extraction-result-title">
+                {% if invoice_test %}Données de la facture
+                {% elif statement_test %}Données du décompte
+                {% elif board_test %}Données du bordereau
+                {% elif fallback_used %}Transcription de secours
+                {% else %}Données extraites (JSON)
+                {% endif %}
+            </h2>
             <p class="note wrap">{{ file_name }}</p>
         </header>
         <div class="panel-body">
             {% if invoice_test %}
             {% include "_invoice_test.html" %}
+            {% elif statement_test %}
+            {% include "_statement_test.html" %}
+            {% elif board_test %}
+            <div class="stack">
+                {% if board_test.lines %}
+                {{ board_table(board_test.lines, 'Prestations extraites du bordereau', total_ht=board_test.get('total_ht')) }}
+                {% else %}
+                <p class="empty">Aucune prestation reconnue dans ce bordereau.</p>
+                {% endif %}
+                {% if board_test.issues or board_test.warnings %}
+                <section aria-label="Points à vérifier">
+                    <h3>Points à vérifier</h3>
+                    <ul class="findings">
+                        {% for issue in board_test.issues %}<li>{{ issue }}</li>{% endfor %}
+                        {% for warning in board_test.warnings %}<li>{{ warning }}</li>{% endfor %}
+                    </ul>
+                </section>
+                {% endif %}
+            </div>
+            {% endif %}
+            {% if invoice_test or statement_test or board_test %}
             <details>
-                <summary>Résultat JSON</summary>
+                <summary>Données au format JSON</summary>
             {% endif %}
             <pre class="json-output" tabindex="0" aria-labelledby="extraction-result-title"><code id="extracted-json">{{ extracted_json }}</code></pre>
-            {% if invoice_test %}</details>{% endif %}
+            {% if invoice_test or statement_test or board_test %}</details>{% endif %}
         </div>
     </section>
     {% endif %}
 </div>
 <script>
-    const extractionButton = document.getElementById("extraction-submit");
-    const extractionStatus = document.getElementById("extraction-status");
-    extractionButton.form.addEventListener("submit", () => {
-        extractionButton.disabled = true;
-        extractionStatus.textContent = "Analyse en cours…";
-    });
-    window.addEventListener("pageshow", () => {
-        extractionButton.disabled = false;
-        extractionStatus.textContent = "";
-    });
+    const profileField = document.getElementById("profile");
+    const documentField = document.getElementById("file");
+    const strictOcr = document.getElementById("strict-ocr");
+    function updateDocumentFormat() {
+        const workbook = profileField.value === "bordereau";
+        const accept = workbook ? {{ board_accept|tojson }} : {{ ocr_accept|tojson }};
+        if (documentField.accept !== accept) {
+            documentField.value = "";
+            documentField.accept = accept;
+            documentField.dispatchEvent(new Event("change"));
+        }
+        document.getElementById("ocr-formats").hidden = workbook;
+        document.getElementById("board-format").hidden = !workbook;
+        strictOcr.hidden = workbook;
+        strictOcr.querySelector("input").disabled = workbook;
+    }
+    profileField.addEventListener("change", updateDocumentFormat);
+    window.addEventListener("pageshow", updateDocumentFormat);
 </script>
 {% endblock %}

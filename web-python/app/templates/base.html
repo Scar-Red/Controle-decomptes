@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="fr" data-theme="{{ theme|default('system', true) }}">
+<html lang="fr" data-theme="{{ theme|default('light', true) }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Contrôle des décomptes{% endblock %}</title>
     <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/app.js" defer></script>
     {% block head %}{% endblock %}
 </head>
 <body>
@@ -13,43 +14,49 @@
 {% set validation = errors or {} %}
 <a href="#main-content" class="skip button">Aller au contenu</a>
 {% if user %}
-<div class="shell">
-    <aside class="sidebar">
-        <a class="brand" href="{{ '/marches' if user.can_create_market else '/dashboard' }}">
-            <span class="logo" aria-hidden="true">CD</span> Contrôle des décomptes
-        </a>
-        <nav class="nav" aria-label="Navigation principale">
+<header class="site-header">
+    <div class="header-inner" data-navigation>
+        {{ ui.wordmark('/marches' if user.can_create_market else '/dashboard') }}
+        <button class="menu-toggle" type="button" aria-label="Menu principal" aria-controls="workspace-nav" aria-expanded="false" hidden>
+            <span aria-hidden="true"></span>
+        </button>
+        <nav class="nav" id="workspace-nav" aria-label="Navigation principale">
             {% if user.can_review %}
             <a href="/dashboard" {% if current_path == '/dashboard' %}aria-current="page"{% endif %}>Tableau de bord</a>
             <a href="/decomptes" {% if current_path.startswith('/decomptes') %}aria-current="location"{% endif %}>Décomptes</a>
             <a href="/marches" {% if current_path.startswith('/marches') %}aria-current="location"{% endif %}>Marchés affectés</a>
-            <a href="/tests/extraction" {% if current_path == '/tests/extraction' %}aria-current="page"{% endif %}>Test d’extraction</a>
+            <a href="/tests/extraction" {% if current_path == '/tests/extraction' %}aria-current="page"{% endif %}>Extraction de documents</a>
             {% else %}
             <a href="/marches" {% if current_path == '/marches' or current_path.startswith('/marches/') and current_path != '/marches/creer' %}aria-current="location"{% endif %}>Marchés</a>
             <a href="/marches/creer" {% if current_path == '/marches/creer' %}aria-current="page"{% endif %}>Nouveau marché</a>
+            <a href="/tests/extraction" {% if current_path == '/tests/extraction' %}aria-current="page"{% endif %}>Extraction de bordereau</a>
             {% endif %}
-            <a href="/settings/profile" {% if current_path.startswith('/settings') %}aria-current="location"{% endif %}>Compte</a>
         </nav>
-        <div class="sidebar-footer">
-            <div class="sidebar-user">
-                <strong>{{ user.name }}</strong>
-                <small>{{ ui.role_name(user.role) }}</small>
+        <details class="account-menu">
+            <summary>
+                <span class="account-avatar" aria-hidden="true">{{ user.name[:1]|upper }}</span>
+                <span class="account-label"><strong>{{ user.name }}</strong><small>{{ ui.role_name(user.role) }}</small></span>
+                <span class="sr-only account-mobile-label">Compte de {{ user.name }}</span>
+                <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="account-actions">
+                <p class="account-role">{{ ui.role_name(user.role) }}</p>
+                <a class="nav-action" href="/settings/profile" {% if current_path.startswith('/settings') %}aria-current="page"{% endif %}>Mon compte</a>
+                <form action="/logout" method="post">
+                    {{ ui.token(csrf_token) }}
+                    <button class="nav-action" type="submit">Se déconnecter</button>
+                </form>
             </div>
-            <form action="/logout" method="post">
-                {{ ui.token(csrf_token) }}
-                <button class="nav-action" type="submit">Se déconnecter</button>
-            </form>
-        </div>
-    </aside>
-    <main id="main-content" class="main">
-        <div class="page">
-            {{ ui.messages(notice, validation) }}
-            {% block content %}{% endblock %}
-        </div>
-    </main>
-</div>
+        </details>
+    </div>
+</header>
+<main id="main-content" class="page" tabindex="-1">
+    {{ ui.messages(notice, validation) }}
+    {% block content %}{% endblock %}
+</main>
 {% else %}
-<main id="main-content" class="auth-shell">
+<header class="site-header public-header"><div class="header-inner">{{ ui.wordmark('/') }}</div></header>
+<main id="main-content" class="auth-shell" tabindex="-1">
     {{ ui.messages(notice, validation) }}
     {% block anonymous %}{% endblock %}
 </main>

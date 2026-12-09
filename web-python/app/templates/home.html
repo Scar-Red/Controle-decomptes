@@ -1,14 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Contrôle des décomptes{% endblock %}
 {% block anonymous %}
-<section class="panel welcome">
-    <div class="welcome-intro">
-        <span class="logo" aria-hidden="true">CD</span>
-        <h1>Contrôle des décomptes</h1>
-        <p>Consultez les bordereaux, vérifiez les prestations et suivez les décisions de validation.</p>
+<section class="welcome" aria-labelledby="welcome-title">
+    <div class="welcome-intro stack">
+        <h1 id="welcome-title">Contrôle des décomptes</h1>
+        <p>Consultez les marchés et leurs bordereaux, contrôlez les décomptes et suivez les décisions de validation.</p>
+        <a class="button arrow-action" href="/login">Se connecter</a>
     </div>
-    <div class="welcome-actions">
-        <a class="button" href="/login">Se connecter</a>
-    </div>
+    <div class="architecture-image" aria-hidden="true"></div>
 </section>
 {% endblock %}

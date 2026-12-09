@@ -3,30 +3,28 @@
 {% block content %}
 {% set value = values or {} %}
 {% set chosen = value.get('marche_id', selected_market.id|default(selected_market))|string %}
-<header class="page-heading">
-    <h1>Tableau de bord</h1>
+<header class="workspace-banner">
+    <div class="workspace-banner-content">
+        <h1>Tableau de bord</h1>
+        <p>Déposez un décompte et suivez son contrôle.</p>
+        {% if markets %}<a class="button arrow-action" href="#depot">Nouveau traitement</a>{% endif %}
+    </div>
+    <div class="architecture-image" aria-hidden="true"></div>
 </header>
 
 {% if counts is defined and counts %}
 <div class="metric-grid" aria-label="Indicateurs">
     {% for label, key in [('Versions déposées','all'), ('À traiter','pending'), ('Validés','validated')] %}
-    <section class="panel metric"><small>{{ label }}</small><strong class="count number">{{ counts[key] }}</strong></section>
+    <section class="metric"><small>{{ label }}</small><strong class="count number">{{ counts[key] }}</strong></section>
     {% endfor %}
 </div>
 {% endif %}
 
 <div class="duo dashboard">
-    <section class="panel" aria-labelledby="recent-title">
-        <header class="panel-head">
-            <h2 id="recent-title">Décomptes récents</h2>
-        </header>
-        {{ ui.statement_table(statements) }}
-    </section>
-
-    <section class="panel deposit-panel" id="depot" aria-labelledby="depot-title">
+    <section class="panel deposit-panel" id="depot" aria-labelledby="depot-title" tabindex="-1">
         <header class="panel-head"><h2 id="depot-title">Nouveau traitement</h2></header>
         {% if markets %}
-        <form action="/decomptes/traiter" method="post" enctype="multipart/form-data" class="panel-body stack">
+        <form action="/decomptes/traiter" method="post" enctype="multipart/form-data" class="panel-body stack" data-pending="Dépôt en cours…">
             {{ ui.token(csrf_token) }}
             <div class="field">
                 <label for="marche_id">Marché</label>
@@ -54,11 +52,22 @@
                     </div>
                 </details>
             {% endfor %}
-            <button class="button" type="submit">Commencer le traitement</button>
+            <div class="action-list">
+                <button class="button arrow-action" type="submit">Commencer le traitement</button>
+                <span class="note" role="status" data-submit-status></span>
+            </div>
         </form>
         {% else %}
         <p class="empty">Aucun marché ne vous est affecté.</p>
         {% endif %}
+    </section>
+
+    <section class="panel" aria-labelledby="recent-title">
+        <header class="panel-head">
+            <h2 id="recent-title">Décomptes récents</h2>
+            <a class="link" href="/decomptes">Tous les décomptes</a>
+        </header>
+        {{ ui.statement_table(statements) }}
     </section>
 </div>
 {% endblock %}

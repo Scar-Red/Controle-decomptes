@@ -61,6 +61,9 @@ class Deposit:
     invoice: StoredFile | None = None
 
 
+STATEMENT_EXTRACTION_TIMEOUT = 630
+
+
 class DocumentControl:
     def __init__(self, store: FileStore, base_url: str | None = None, extraction_timeout: float | None = None):
         self.store = store
@@ -89,7 +92,10 @@ class DocumentControl:
         self, name: str, document: BinaryIO, endpoint: str, *,
         params: dict[str, str] | None = None, timeout: float | None = None,
     ) -> dict:
-        return self._post(endpoint, timeout or self.extraction_timeout, files={"file": (name, document)}, params=params)
+        default_timeout = self.extraction_timeout
+        if endpoint == "/extract":
+            default_timeout = max(default_timeout, STATEMENT_EXTRACTION_TIMEOUT)
+        return self._post(endpoint, timeout or default_timeout, files={"file": (name, document)}, params=params)
 
     def check(
         self, lines: list[dict], contract: list[dict], previous_statement: dict | None, totals: list[dict],
@@ -237,9 +243,15 @@ def reviewed_lines(lines: Sequence[Mapping]) -> list[dict]:
         if not isinstance(raw, Mapping):
             raise WorkflowError(f"Ligne {index} illisible.", "lines")
         line = {}
-        for field, maximum in (("code", 64), ("designation", 512), ("unit", 50)):
+        for field, maximum in (("code", 64), ("family", 1000), ("subfamily", 1000), ("designation", 512), ("unit", 50)):
             value = raw.get(field)
             clean = value.strip() if isinstance(value, str) else ""
+            if field in ("family", "subfamily"):
+                if len(clean) > maximum:
+                    raise WorkflowError(f"Ligne {index} : la famille ou sous-famille est trop longue.", "lines")
+                if clean:
+                    line[field] = clean
+                continue
             if len(clean) > maximum or (field in ("code", "unit") and not clean):
                 raise WorkflowError(f"Ligne {index} : code, désignation ou unité invalide.", "lines")
             line[field] = clean or None

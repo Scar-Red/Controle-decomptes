@@ -39,6 +39,13 @@
 } %}
 {% set severity_order = ['BLOCAGE', 'ERREUR', 'ECART', 'ALERTE', 'REVUE'] %}
 
+{% macro wordmark(href) -%}
+<a class="brand" href="{{ href }}">
+    <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span>Contrôle des<br>décomptes</span>
+</a>
+{%- endmacro %}
+
 {% macro token(value) -%}
 <input type="hidden" name="csrf_token" value="{{ value|default('') }}">
 {%- endmacro %}
@@ -66,7 +73,7 @@
 {%- endmacro %}
 
 {% macro role_name(role) -%}
-{{ {'bureau_ordre': 'Bureau d’ordre', 'direction': 'Direction marché'}.get(role, '') }}
+{{ {'bureau_ordre': 'Bureau d’ordre', 'direction': 'Direction du marché'}.get(role, '') }}
 {%- endmacro %}
 
 {% macro bureau_select(accounts, errors, selected='') -%}
@@ -101,7 +108,7 @@
 {%- endmacro %}
 
 {% macro decimal(value) -%}
-{{ value|string|replace('.', ',') if value is defined and value is not none and value != '' else '—' }}
+{{ value|decimal_display }}
 {%- endmacro %}
 
 {% macro date(value, include_time=false) -%}
@@ -124,6 +131,7 @@
 {% macro input(name, label, errors, values, type='text', required=false, maxlength=none, autocomplete=none, mode=none, accept=none, dom_id=none) -%}
 <div class="field">
     <label for="{{ dom_id or name }}">{{ label }}</label>
+    {% if type == 'file' %}<div class="file-picker">{% endif %}
     <input
         id="{{ dom_id or name }}" name="{{ name }}" type="{{ type }}" class="input"
         {% if type not in ['password','file'] %}value="{{ values.get(name, '') or '' }}"{% endif %}
@@ -133,6 +141,13 @@
         {% if accept %}accept="{{ accept }}"{% endif %}
         {% if required %}required{% endif %} {{ field_state(errors, name, dom_id) }}
     >
+    {% if type == 'file' %}
+    <span class="file-picker-label" aria-hidden="true" hidden>
+        <span class="file-picker-action">Choisir un fichier</span>
+        <span class="file-picker-name">Aucun fichier sélectionné</span>
+    </span>
+    </div>
+    {% endif %}
     {{ field_error(errors, name, dom_id) }}
 </div>
 {%- endmacro %}

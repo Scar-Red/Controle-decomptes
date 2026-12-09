@@ -60,6 +60,11 @@ def test_legacy_database_is_completed_without_erasing_existing_rows():
         )
         connection.exec_driver_sql("INSERT INTO marches (id, reference, name) VALUES (1, 'OLD', 'Ancien')")
         connection.exec_driver_sql(
+            "CREATE TABLE marche_versions (id INTEGER PRIMARY KEY, marche_id INTEGER, number INTEGER, "
+            "effective_on DATE, created_at DATETIME, updated_at DATETIME)"
+        )
+        connection.exec_driver_sql("INSERT INTO marche_versions (id, marche_id, number) VALUES (1, 1, 1)")
+        connection.exec_driver_sql(
             "CREATE TABLE marche_lines (id INTEGER PRIMARY KEY, marche_version_id INTEGER, "
             "code VARCHAR(64), designation VARCHAR(512), unit VARCHAR(64), unit_price VARCHAR(24))"
         )
@@ -76,6 +81,7 @@ def test_legacy_database_is_completed_without_erasing_existing_rows():
         assert market.client is None and market.amount_ht is None and market.starts_on is None
         line = session.get(MarcheLine, 1)
         assert line.quantity is None and line.unit_price == Decimal("12.5")
+        assert line.amount_ht is None and session.get(MarcheVersion, 1).total_ht is None
     assert "python_jobs" in inspect(engine).get_table_names()
     engine.dispose()
 

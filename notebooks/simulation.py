@@ -36,7 +36,7 @@ import sys
 from io import BytesIO
 
 from app.files import FileStore
-from app.workflow import DocumentControl, HT_TOLERANCE, WorkflowError, evaluate_invoice
+from app.workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, HT_TOLERANCE, WorkflowError, evaluate_invoice
 
 message = json.load(sys.stdin.buffer)
 control = DocumentControl(FileStore('/tmp'))
@@ -48,7 +48,7 @@ try:
             message['nom'], BytesIO(base64.b64decode(message['contenu'])),
             '/extract-document' if prolonged else route[message['type_document']],
             params={'profile': 'decompte'} if prolonged else None,
-            timeout=630 if prolonged else None,
+            timeout=STATEMENT_EXTRACTION_TIMEOUT if prolonged else None,
         )
         if prolonged:
             result = result['result']
@@ -86,7 +86,7 @@ def moteur(action, **parametres):
         appel = subprocess.run(
             ["docker", "compose", "exec", "-T", "web", "python", "-c", PROGRAMME_MOTEUR],
             cwd=RACINE, input=message, capture_output=True,
-            timeout=660 if parametres.get("ocr_prolonge") else 270, check=False,
+            timeout=660 if parametres.get("type_document") == "decompte" else 270, check=False,
         )
     except FileNotFoundError as error:
         raise ErreurSimulation("Docker est introuvable. Démarrez Docker Desktop pour lancer les contrôles.") from error

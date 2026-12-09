@@ -3,17 +3,8 @@
 {% block title %}Décompte {{ statement.period }} · Contrôle des décomptes{% endblock %}
 {% block content %}
 {% set value = values or {} %}
-{% set columns = [
-    ('page', 'Page', false), ('code', 'Code', false), ('designation', 'Désignation', false), ('unit', 'Unité', false),
-    ('quantity', 'Quantité du marché', true), ('previous_quantity', 'Quantité précédente', true),
-    ('month_quantity', 'Quantité du mois', true), ('cumulative_quantity', 'Quantité cumulée', true),
-    ('unit_price', 'Prix unitaire HT', true), ('amount', 'Montant HT', true)
-] %}
-{% set field_labels = {
-    'code':'Code','designation':'Désignation','unit':'Unité','quantity':'Quantité du marché',
-    'previous_quantity':'Quantité précédente','month_quantity':'Quantité du mois',
-    'cumulative_quantity':'Quantité cumulée','unit_price':'Prix unitaire HT','amount':'Montant HT'
-} %}
+{% set columns = report.columns %}
+{% set field_labels = report.field_labels %}
 {% set act = '/decomptes/' ~ statement.id %}
 {% set line_results = findings_by_line or {} %}
 {% set contract_rules = ('RM-01', 'RM-02', 'RM-03', 'RM-09') %}
@@ -134,7 +125,7 @@
                         <td>
                             <label for="{{ field_key }}" class="sr-only">{{ label }}, ligne {{ number }}</label>
                             <input id="{{ field_key }}" name="{{ field_key }}" class="input compact{% if field == 'designation' %} designation{% endif %}"
-                                maxlength="{{ 512 if field == 'designation' else 64 }}"
+                                maxlength="{{ {'designation': 512, 'family': 1000, 'subfamily': 1000}.get(field, 64) }}"
                                 value="{{ value.get(field_key, line.get(field, '') if line is mapping else '') or '' }}"
                                 {% if field == 'page' %}type="number" min="1" max="50"{% elif numeric %}inputmode="decimal"{% endif %} {{ ui.field_state(validation, field_key) }}>
                             {{ ui.field_error(validation, field_key) }}

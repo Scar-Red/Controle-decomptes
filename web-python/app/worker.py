@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 
 from .db import Decompte, DecompteInvoice, PythonJob, SessionLocal, utcnow
 from .files import FileStore
-from .workflow import DocumentControl, DocumentControlError, Workflow, WorkflowError, is_current_attempt, transaction
+from .workflow import (
+    STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, DocumentControlError, Workflow, WorkflowError,
+    is_current_attempt, transaction,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -89,7 +92,7 @@ def finish_job(
 
 def process_one(session_factory, store: FileStore, control: DocumentControl | None = None) -> bool:
     control = control or DocumentControl(store)
-    lease = max(300, control.extraction_timeout + 60)
+    lease = max(control.extraction_timeout, STATEMENT_EXTRACTION_TIMEOUT) + 60
     with session_factory() as db:
         job = claim_job(db, lease)
         if job is None:

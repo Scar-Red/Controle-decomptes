@@ -6,17 +6,17 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.datastructures import UploadFile
 
 from .db import User
-from .files import DOCUMENT_FORMATS, IMAGE_FORMATS, MAX_FILE_SIZE, FileError, validate_document
+from .files import BOARD_ACCEPT, DOCUMENT_ACCEPT, DOCUMENT_FORMATS, IMAGE_FORMATS, MAX_FILE_SIZE, FileError, validate_document
 from .web import EXTRACTION_PREVIEW_PATH, ActiveUser, Form, field, render, store_for
-from .workflow import DocumentControl, DocumentControlError, evaluate_invoice
+from .workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, DocumentControlError, evaluate_invoice
 
 
 router = APIRouter()
-PREVIEW_TIMEOUT = 630
 PROFILES = {
     "texte": "Texte libre",
     "decompte": "Décompte",
     "facture": "Facture",
+    "bordereau": "Bordereau de prix",
 }
 
 
@@ -45,24 +45,27 @@ def invoice_preview(result: dict) -> dict | None:
 def preview_page(request: Request, user: User, profile: str = "texte", **context):
     return render(
         request, "extraction_preview", user,
-        profiles=PROFILES,
+        profiles=PROFILES if user.can_review else {"bordereau": PROFILES["bordereau"]},
         selected_profile=profile,
+        board_accept=BOARD_ACCEPT,
+        ocr_accept=DOCUMENT_ACCEPT,
         **context,
     )
 
 
 @router.get(EXTRACTION_PREVIEW_PATH)
 def preview_form(request: Request, user: ActiveUser):
-    if not user.can_review:
+    if not (user.can_review or user.can_create_market):
         raise HTTPException(403)
-    return preview_page(request, user)
+    return preview_page(request, user, "texte" if user.can_review else "bordereau")
 
 
 @router.post(EXTRACTION_PREVIEW_PATH)
 def preview_extraction(request: Request, user: ActiveUser, form: Form):
-    if not user.can_review:
-        raise HTTPException(403)
     profile = field(form, "profile")
+    workbook = profile == "bordereau"
+    if not (user.can_review or (workbook and user.can_create_market)):
+        raise HTTPException(403)
     glm_only = field(form, "glm_only") == "1"
     if profile not in PROFILES:
         return preview_page(request, user, status_code=422, errors={"profile": "Sélectionnez un type de document."})
@@ -70,24 +73,34 @@ def preview_extraction(request: Request, user: ActiveUser, form: Form):
     upload = form.get("file")
     try:
         if not isinstance(upload, UploadFile) or not upload.filename:
-            raise FileError(f"Sélectionnez un document {DOCUMENT_FORMATS}.")
+            raise FileError("Sélectionnez un bordereau Excel au format .xlsx." if workbook else f"Sélectionnez un document {DOCUMENT_FORMATS}.")
         if upload.size is not None and upload.size > MAX_FILE_SIZE:
             return preview_page(
                 request, user, profile, status_code=413,
                 errors={"file": "Un document ne peut pas dépasser 20 Mio."},
             )
-        name = validate_document(upload)
+        name = validate_document(upload, workbook=workbook)
         document_control = DocumentControl(store_for(request))
-        params = {"profile": profile}
-        engines = ("GLM-OCR",)
-        if not glm_only and Path(name).suffix in IMAGE_FORMATS:
-            params["allow_fallback"] = "true"
-            engines = ("GLM-OCR", "Tesseract")
-        payload = document_control.extract_upload(
-            name, upload.file, "/extract-document", params=params, timeout=PREVIEW_TIMEOUT,
-        )
-        if payload.get("engine") not in engines or payload.get("profile") != profile or not isinstance(payload.get("result"), dict):
-            raise DocumentControlError("Le résultat du test OCR est incomplet ou illisible.", status_code=502)
+        if workbook:
+            payload = document_control.extract_upload(name, upload.file, "/extract-board")
+            lines, issues, warnings = payload.get("lines"), payload.get("issues"), payload.get("warnings", [])
+            if (not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines)
+                or not all(isinstance(messages, list) and all(isinstance(item, str) for item in messages)
+                           for messages in (issues, warnings))):
+                raise DocumentControlError("Le résultat de l’extraction du bordereau est illisible.", status_code=502)
+            result = payload
+        else:
+            params = {"profile": profile}
+            engines = ("GLM-OCR",)
+            if not glm_only and (profile in ("decompte", "facture") or Path(name).suffix in IMAGE_FORMATS):
+                params["allow_fallback"] = "true"
+                engines += ("Tesseract", "Lecture locale")
+            payload = document_control.extract_upload(
+                name, upload.file, "/extract-document", params=params, timeout=STATEMENT_EXTRACTION_TIMEOUT,
+            )
+            if payload.get("engine") not in engines or payload.get("profile") != profile or not isinstance(payload.get("result"), dict):
+                raise DocumentControlError("Le résultat de l’extraction est incomplet ou illisible.", status_code=502)
+            result = payload["result"]
     except FileError as error:
         return preview_page(request, user, profile, status_code=422, errors={"file": str(error)})
     except DocumentControlError as error:
@@ -97,7 +110,9 @@ def preview_extraction(request: Request, user: ActiveUser, form: Form):
 
     return preview_page(
         request, user, profile, file_name=name,
-        glm_only=glm_only, fallback_used=payload["engine"] == "Tesseract",
-        invoice_test=invoice_preview(payload["result"]) if profile == "facture" else None,
+        glm_only=glm_only and not workbook, fallback_used=payload.get("engine") == "Tesseract",
+        invoice_test=invoice_preview(result) if profile == "facture" else None,
+        statement_test=result if profile == "decompte" and isinstance(result.get("lines"), list) else None,
+        board_test=result if workbook else None,
         extracted_json=json.dumps(payload, ensure_ascii=False, indent=2),
     )

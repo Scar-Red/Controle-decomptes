@@ -5,24 +5,33 @@
 <header class="page-heading">
     <h1>Nouveau marché</h1>
 </header>
-<form action="/marches" method="post" enctype="multipart/form-data" class="panel">
+<form action="/marches" method="post" enctype="multipart/form-data" class="panel form-panel" data-pending="Création du marché…">
     {{ ui.token(csrf_token) }}
-    <div class="panel-body fields">
-        {{ ui.input('reference', 'Référence', validation, value, required=true, maxlength=64) }}
-        {{ ui.input('name', 'Intitulé du marché', validation, value, required=true, maxlength=255) }}
-        {{ ui.input('client', 'Client', validation, value, required=true, maxlength=255) }}
-        {{ ui.input('prestataire', 'Prestataire', validation, value, required=true, maxlength=255) }}
-        {{ ui.input('starts_on', 'Date de démarrage', validation, value, 'date', true) }}
-        {{ ui.input('due_on', 'Date d’échéance', validation, value, 'date', true) }}
-        {{ ui.input('amount_ht', 'Montant HT du marché', validation, value, required=true, mode='decimal') }}
-        {{ ui.bureau_select(bureaus, validation, value.get('bureau_id')) }}
-        {% if not bureaus %}<p class="note field-wide">Aucun compte du Bureau d’ordre n’est disponible pour l’affectation.</p>{% endif %}
-        {{ ui.input('file', 'Bordereau de prix de l’appel d’offres (.xlsx)', validation, value, 'file', true, accept=board_accept) }}
-        <p class="note field-wide">Classeur Excel de 20 Mio maximum. Renseignez les colonnes <strong>Code</strong>, <strong>Quantité</strong> et <strong>Prix unitaire (DH)</strong>. Le libellé <strong>Prix unitaire HT</strong> est aussi accepté. Désignation et unité facultatives.</p>
-    </div>
+    <section class="panel-body form-section" aria-labelledby="market-identity">
+        <h2 id="market-identity" class="form-section-title">Informations contractuelles</h2>
+        <div class="fields">
+            {{ ui.input('reference', 'Référence', validation, value, required=true, maxlength=64) }}
+            {{ ui.input('name', 'Intitulé du marché', validation, value, required=true, maxlength=255) }}
+            {{ ui.input('client', 'Client', validation, value, required=true, maxlength=255) }}
+            {{ ui.input('prestataire', 'Prestataire', validation, value, required=true, maxlength=255) }}
+            {{ ui.input('starts_on', 'Date de démarrage', validation, value, 'date', true) }}
+            {{ ui.input('due_on', 'Date d’échéance', validation, value, 'date', true) }}
+            {{ ui.input('amount_ht', 'Montant HT du marché', validation, value, required=true, mode='decimal') }}
+        </div>
+    </section>
+    <section class="panel-body form-section" aria-labelledby="market-board">
+        <h2 id="market-board" class="form-section-title">Affectation et bordereau de prix</h2>
+        <div class="fields">
+            {{ ui.bureau_select(bureaus, validation, value.get('bureau_id')) }}
+            {% if not bureaus %}<p class="note field-wide">Aucun compte du Bureau d’ordre n’est disponible pour l’affectation.</p>{% endif %}
+            {{ ui.input('file', 'Bordereau de prix de l’appel d’offres (.xlsx)', validation, value, 'file', true, accept=board_accept) }}
+            <p class="note field-wide">Classeur Excel de 20 Mio maximum. Colonnes obligatoires <strong>Code</strong>, <strong>Quantité</strong> et <strong>Prix unitaire (DH)</strong>. Les colonnes <strong>Désignation</strong>, <strong>Montant total (DH)</strong> et la ligne <strong>Total général</strong> sont reprises si elles sont présentes.</p>
+        </div>
+    </section>
     <footer class="panel-foot action-list">
-        <button class="button" type="submit"{% if not bureaus %} disabled{% endif %}>Créer et affecter le marché</button>
+        <button class="button arrow-action" type="submit"{% if not bureaus %} disabled{% endif %}>Créer et affecter le marché</button>
         <a href="/marches" class="button secondary">Annuler</a>
+        <span class="note" role="status" data-submit-status></span>
     </footer>
 </form>
 {% endblock %}

@@ -12,11 +12,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .auth import csrf_token, current_user, login_required, verify_csrf
 from .db import User, get_db
 from .files import DOCUMENT_ACCEPT, DOCUMENT_FORMATS, FileError, FileStore, MAX_BATCH_SIZE, MAX_FILE_SIZE
+from .values import display_decimal
 
 
 APP_DIR = Path(__file__).resolve().parent
 EXTRACTION_PREVIEW_PATH = "/tests/extraction"
 templates = Jinja2Templates(directory=APP_DIR / "templates")
+templates.env.filters["decimal_display"] = display_decimal
 Database = Annotated[Session, Depends(get_db)]
 
 
@@ -29,8 +31,9 @@ ActiveUser = Annotated[User, Depends(signed_in)]
 
 async def validated_form(request: Request):
     multipart = request.headers.get("content-type", "").startswith("multipart/form-data")
-    async with request.form(max_files=10, max_fields=24 if multipart else 22_100) as form:
-        if len(form.multi_items()) > 22_100:
+    max_fields = 26_200
+    async with request.form(max_files=10, max_fields=24 if multipart else max_fields) as form:
+        if len(form.multi_items()) > max_fields:
             raise HTTPException(413)
         verify_csrf(request, field(form, "csrf_token"))
         yield form
@@ -46,7 +49,7 @@ def render(request: Request, name: str, user: User | None = None, status_code: i
         errors={},
         values={},
         notice=request.session.pop("notice", None),
-        theme=request.cookies.get("controle_theme", "system"),
+        theme=request.cookies.get("controle_theme", "light"),
         document_accept=DOCUMENT_ACCEPT,
         document_formats=DOCUMENT_FORMATS,
     )

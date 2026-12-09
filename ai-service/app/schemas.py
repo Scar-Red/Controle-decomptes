@@ -18,6 +18,8 @@ PageNumber = Annotated[int, Field(ge=1, le=50)]
 
 class Line(BaseModel):
     code: Code | None = None
+    family: Designation | None = Field(default=None, exclude_if=lambda value: value is None)
+    subfamily: Designation | None = Field(default=None, exclude_if=lambda value: value is None)
     designation: Designation | None = None
     unit: Unit | None = None
     quantity: DecimalValue | None = None
@@ -104,11 +106,14 @@ class BoardLine(BaseModel):
     unit: str | None = None
     quantity: NonNegativeDecimal
     unit_price: NonNegativeDecimal
+    amount_ht: DecimalValue | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BoardExtraction(BaseModel):
     lines: list[BoardLine]
     issues: list[str]
+    total_ht: DecimalValue | None = Field(default=None, exclude_if=lambda value: value is None)
+    warnings: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 ExtractionProfile = Literal["texte", "decompte", "facture"]
@@ -125,7 +130,7 @@ class TextExtraction(BaseModel):
 
 
 class DocumentOcrResult(BaseModel):
-    engine: Literal["GLM-OCR", "Tesseract"] = "GLM-OCR"
+    engine: Literal["GLM-OCR", "Tesseract", "Lecture locale"] = "GLM-OCR"
     profile: ExtractionProfile
     result: TextExtraction | ExtractionResult | InvoiceExtraction
 
