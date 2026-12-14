@@ -16,8 +16,8 @@ from IPython.display import HTML, display
 RACINE = Path(__file__).resolve().parents[1]
 FORMATS = {
     "bordereau": {".xlsx"},
-    "decompte": {".pdf", ".jpg", ".jpeg", ".png"},
-    "facture": {".pdf", ".jpg", ".jpeg", ".png"},
+    "decompte": {".pdf"},
+    "facture": {".pdf"},
 }
 SEVERITES = {"ERREUR": "ERREUR", "BLOCAGE": "BLOCAGE", "ECART": "BLOCAGE", "REVUE": "ALERTE", "ALERTE": "ALERTE"}
 COULEURS = {

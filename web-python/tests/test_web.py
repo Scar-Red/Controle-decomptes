@@ -129,22 +129,29 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         assert client.get("/marches/creer").status_code == 403
         start = client.get(f"/dashboard?marche_id={market_id}")
         assert "Commencer le traitement" in start.text
+        assert start.text.count('accept=".pdf"') == 10
         assert 'href="/marches/creer"' not in start.text
         bureau_market = client.get(market_url)
         assert "Quantité contractuelle" in bureau_market.text
         assert "Attribuer l’accès" not in bureau_market.text
         rejected = client.post("/decomptes/traiter", data={
             "csrf_token": csrf(start), "marche_id": market_id, "period_1": "2026-11",
-        }, files={"decompte_1": ("novembre.xlsx", b"PK\x03\x04ancien-format")})
+        }, files={"decompte_1": ("novembre.jpg", image_bytes("JPEG"))})
         assert rejected.status_code == 422
-        assert rejected.text.count("Sélectionnez un document PDF, JPG, JPEG ou PNG.") == 1
-        statement_jpg = image_bytes("JPEG", "gray")
+        assert rejected.text.count("Sélectionnez un document au format PDF.") == 1
+        statement_pdf = image_bytes("PDF", "gray")
+        invoice_pdf = image_bytes("PDF")
+        rejected = client.post("/decomptes/traiter", data={
+            "csrf_token": csrf(start), "marche_id": market_id, "period_1": "2026-11",
+        }, files={"decompte_1": ("novembre.pdf", statement_pdf), "invoice_1": ("facture.png", image_bytes("PNG"))})
+        assert rejected.status_code == 422
+        assert "Sélectionnez un document au format PDF." in rejected.text
         pending = client.post("/decomptes/traiter", data={
             "csrf_token": csrf(start), "marche_id": market_id, "period_1": "2026-11", "period_2": "2026-12",
         }, files={
-            "decompte_1": ("novembre.jpg", statement_jpg),
-            "invoice_1": ("facture.jpeg", image_bytes("JPEG")),
-            "decompte_2": ("decembre.png", image_bytes("PNG")),
+            "decompte_1": ("novembre.pdf", statement_pdf),
+            "invoice_1": ("facture.pdf", invoice_pdf),
+            "decompte_2": ("decembre.pdf", image_bytes("PDF")),
         })
         assert pending.status_code == 303
         with SessionLocal() as db:
@@ -167,10 +174,15 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         assert detail.text.count("Prix incohérent pour A102.") == 1
         assert detail.text.count("Comparaison de la page avec l’original requise.") == 1
         assert '<tr data-tone="danger">' in detail.text
-        assert detail.text.count("novembre.jpg") == 1
+        assert detail.text.count("novembre.pdf") == 1
         original = client.get(f"{url}/original")
         assert original.headers["Cache-Control"] == "private, no-store"
-        assert original.content == statement_jpg
+        assert original.content == statement_pdf
+        assert client.get(f"{url}/facture/original").content == invoice_pdf
+        rejected = client.post(f"{url}/facture", data={"csrf_token": csrf(detail)},
+                               files={"invoice": ("facture.png", image_bytes("PNG"))})
+        assert rejected.status_code == 422
+        assert "Sélectionnez un document au format PDF." in rejected.text
         assert client.post(f"{url}/decision", data={"decision": "valider"}).status_code == 403
         corrected = client.post(f"{url}/lignes", data={
             "csrf_token": csrf(detail), "line_count": "1", "page_1": "1", "code_1": "A102",

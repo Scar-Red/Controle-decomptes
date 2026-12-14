@@ -72,13 +72,13 @@ def install_transport(monkeypatch, handler):
             "issues": ["Vérifiez la ligne 5."],
             "total_ht": "0.000000",
         }),
-        ("decompte", "/extract-document?profile=decompte&allow_fallback=true", "décompte.jpg", image_bytes("JPEG"), {
+        ("decompte", "/extract-document?profile=decompte&allow_fallback=true", "décompte.pdf", PDF, {
             "engine": "GLM-OCR", "profile": "decompte", "result": {
                 "lines": [{"code": "A102", "family": "Terrassements", "subfamily": "Fouilles", "designation": "<script>exemple</script>", "unit_price": "250", "month_quantity": "0"}],
                 "issues": [{"severity": "REVUE", "message": "À confirmer"}],
             },
         }),
-        ("facture", "/extract-document?profile=facture&allow_fallback=true", "facture.jpeg", image_bytes("JPEG"), {
+        ("facture", "/extract-document?profile=facture&allow_fallback=true", "facture.pdf", PDF, {
             "engine": "GLM-OCR", "profile": "facture", "result": {
                 "fields": {"amount_ht": "100.00", "vat_rate": "20", "amount_ttc": "120.00"}, "issues": [],
             },
@@ -117,9 +117,11 @@ def test_displays_ai_service_json_without_saving_original(preview_client, monkey
         assert "Montant total HT (DH)" in response.text and "Total général du bordereau (DH)" in response.text
         assert "<th scope=\"col\">Unité</th>" not in response.text
     if profile == "decompte":
+        assert 'accept=".pdf"' in response.text
         assert "Prestations extraites du décompte" in response.text
         assert all(value in response.text for value in ("Terrassements", "Fouilles", ">0,00<", ">250,00<"))
     if profile == "facture":
+        assert 'accept=".pdf"' in response.text
         assert "Contrôle du TTC" in response.text
         assert ">20,00<" in response.text and ">120,00<" in response.text
 
@@ -137,6 +139,13 @@ def test_rejects_unsupported_files_and_missing_csrf(preview_client, monkeypatch)
     )
     assert response.status_code == 422
     assert response.text.count("ne correspond pas à son format") == 1
+    for profile in ("decompte", "facture"):
+        response = preview_client.post(
+            URL, data={"csrf_token": token, "profile": profile}, files={"file": ("test.jpg", image_bytes("JPEG"))},
+        )
+        assert response.status_code == 422
+        assert "Sélectionnez un document au format PDF." in response.text
+        assert 'accept=".pdf"' in response.text
     response = preview_client.post(URL, data={"csrf_token": token, "profile": "bordereau"},
                                    files={"file": ("test.pdf", PDF)})
     assert response.status_code == 422
@@ -180,7 +189,7 @@ def test_reports_model_timeout_without_marking_the_file_invalid(preview_client, 
     install_transport(monkeypatch, model_timeout)
     response = preview_client.post(
         URL, data={"csrf_token": token, "profile": "decompte", "glm_only": "1"},
-        files={"file": ("scan.jpg", image_bytes("JPEG"))},
+        files={"file": ("scan.pdf", PDF)},
     )
     assert response.status_code == 504
     assert response.text.count(message) == 1
@@ -193,12 +202,12 @@ def test_displays_fallback_as_transcription(preview_client, monkeypatch):
     def fallback(request):
         assert request.url.params["allow_fallback"] == "true"
         return httpx.Response(200, json={
-            "engine": "Tesseract", "profile": "decompte",
+            "engine": "Tesseract", "profile": "texte",
             "result": {"pages": [{"page": 1, "text": "Texte numérisé"}], "issues": ["Délai dépassé."]},
         })
     install_transport(monkeypatch, fallback)
     response = preview_client.post(
-        URL, data={"csrf_token": token, "profile": "decompte"}, files={"file": ("scan.jpg", image_bytes("JPEG"))},
+        URL, data={"csrf_token": token, "profile": "texte"}, files={"file": ("scan.jpg", image_bytes("JPEG"))},
     )
     assert response.status_code == 200
     assert "Transcription de secours" in response.text

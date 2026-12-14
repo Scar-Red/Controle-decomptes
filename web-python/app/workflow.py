@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 import httpx
@@ -27,7 +28,7 @@ from .db import (
     lock_market,
     utcnow,
 )
-from .files import MAX_BATCH_SIZE
+from .files import IMAGE_FORMATS, MAX_BATCH_SIZE
 from .values import clean_input_decimal, decimal_string
 
 if TYPE_CHECKING:
@@ -114,8 +115,13 @@ class DocumentControl:
                 if hashlib.file_digest(document, "sha256").hexdigest() != sha256:
                     raise DocumentControlError("L’empreinte du document original ne correspond pas au dépôt.")
                 document.seek(0)
-                historical = endpoint != "/extract-board" and name.lower().endswith(".xlsx")
-                params = {"legacy_xlsx": "true"} if historical else None
+                params = None
+                if endpoint != "/extract-board":
+                    extension = Path(name).suffix.lower()
+                    if extension == ".xlsx":
+                        params = {"legacy_xlsx": "true"}
+                    elif extension in IMAGE_FORMATS:
+                        params = {"legacy_image": "true"}
                 return self.extract_upload(name, document, endpoint, params=params)
         except (OSError, ValueError) as error:
             if isinstance(error, WorkflowError):

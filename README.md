@@ -82,11 +82,11 @@ Chaque utilisateur peut modifier son profil et son mot de passe, puis activer la
 
 ## Contrôles de la version
 
-Depuis **Décomptes**, le Bureau d’ordre sélectionne le marché, ajoute jusqu’à cinq décomptes et indique le mois associé à chaque fichier. Il peut joindre la facture au dépôt ou depuis le dossier modifiable. La validation exige une facture conforme pour chaque décompte. Les deux pièces acceptent les formats PDF, JPG, JPEG et PNG. **Commencer le traitement** enregistre le lot et lance la file d’analyse. Le lot est limité à 100 Mio, factures comprises.
+Depuis **Décomptes**, le Bureau d’ordre sélectionne le marché, ajoute jusqu’à cinq décomptes et indique le mois associé à chaque fichier. Il peut joindre la facture au dépôt ou depuis le dossier modifiable. Le décompte et sa facture doivent être au format PDF. La validation exige une facture conforme pour chaque décompte. **Commencer le traitement** enregistre le lot et lance la file d’analyse. Le lot est limité à 100 Mio, factures comprises.
 
 Dans le tableau détaillé, les blocages apparaissent en rouge, les alertes en ambre et les erreurs de code en violet, avec une explication sur la ligne concernée.
 
-Le décompte doit porter les colonnes **Code**, **Unité**, **Quantité du marché**, **Quantité précédente**, **Quantité du mois**, **Quantité cumulée**, **Prix unitaire HT** et **Montant HT**. Une colonne Désignation peut les compléter. Les résultats de lecture des scans requièrent une revue humaine. Les fichiers sont limités à 20 Mio, les PDF à 50 pages, les images fixes à 32 mégapixels et les décomptes à 2 000 lignes. Chaque image correspond à une page.
+Le décompte doit porter les colonnes **Code**, **Unité**, **Quantité du marché**, **Quantité précédente**, **Quantité du mois**, **Quantité cumulée**, **Prix unitaire HT** et **Montant HT**. Une colonne Désignation peut les compléter. Les valeurs lues par OCR requièrent une revue humaine. Les fichiers sont limités à 20 Mio, les PDF à 50 pages et les décomptes à 2 000 lignes.
 
 1. Pour chaque code, le moteur compare la quantité du marché et le prix unitaire HT déclarés à la quantité contractuelle et au prix unitaire HT de la version applicable du bordereau. Chaque écart déclenche un blocage avec les valeurs observée et attendue. Si un ancien bordereau ne fournit pas la quantité de référence, le moteur affiche une alerte à justifier.
 2. La **Quantité précédente** attendue reprend la **Quantité cumulée** du même code dans la version active du dernier décompte validé du marché avant la période contrôlée. La valeur attendue est zéro si ce décompte n’existe pas ou si le code y est absent. Un cumul manquant ou ambigu entraîne une alerte que le Bureau d’ordre doit justifier avant validation. Le moteur vérifie que la quantité précédente déclarée plus la quantité du mois donne le cumul déclaré. Quand ces deux quantités déclarées sont exactement égales, il passe directement au contrôle du montant HT calculé en multipliant le cumul déclaré par le prix unitaire HT.
@@ -98,7 +98,7 @@ Les comparaisons des montants HT par ligne, des totaux HT et du rapprochement HT
 
 ## Analyse assistée par un modèle local
 
-Le service lit directement les bordereaux avec openpyxl et le texte des PDF natifs exploitables avec pypdfium2. GLM-OCR reconnaît les tableaux des décomptes et transcrit les factures dans les photos et les pages numérisées. Tesseract prend le relais si GLM-OCR est indisponible ou si sa transcription est inexploitable. [Fiche GLM-OCR de Z.ai](https://huggingface.co/zai-org/GLM-OCR)
+Le service lit les bordereaux Excel avec openpyxl. Pour les décomptes et factures, pypdfium2 génère une image PNG en mémoire par page du PDF. GLM-OCR lit les tableaux et les textes à partir de ces images. En mode automatique, Tesseract et le texte intégré au PDF peuvent servir de secours. La plateforme conserve le PDF original pour consultation. [Fiche GLM-OCR de Z.ai](https://huggingface.co/zai-org/GLM-OCR)
 
 La commande `python -m app.glm_ocr` télécharge les poids Safetensors officiels de `zai-org/GLM-OCR` dans le volume `glm-ocr-model`. Le téléchargement initial représente environ 2,65 Go. Une révision précise est fixée dans le code. Pendant l’analyse, Transformers lit les poids et exécute l’inférence dans le service local.
 
@@ -120,7 +120,7 @@ Le Bureau d’ordre peut ouvrir [Extraction de documents](http://localhost:8000/
 
 Un bordereau doit fournir les colonnes **Code**, **Quantité** et **Prix unitaire (DH)** ou **Prix unitaire HT**. Les colonnes **Désignation**, **Unité** et **Montant total (DH)**, ainsi que la valeur de la ligne **TOTAL GÉNÉRAL**, sont reprises lorsqu’elles sont disponibles. Les montants figurent aussi dans le bordereau enregistré lors de la création du marché. Si une formule Excel n’a pas de valeur enregistrée dans le classeur, le total est signalé dans l’aperçu.
 
-Le profil **Facture** utilise l’API du service documentaire local pour afficher le client, le projet, l’ICE, les références de la facture, la désignation des travaux et les montants lus. Le tableau compare la TVA calculée et le TTC attendu aux montants inscrits sur la facture. En mode automatique, le service privilégie le texte exploitable des PDF, lit les scans avec GLM-OCR et peut compléter les champs manquants avec Tesseract. Ce test se fait à partir de la facture seule.
+Les profils **Décompte** et **Facture** exigent un PDF. Le profil **Facture** affiche le client, le projet, l’ICE, les références de la facture, la désignation des travaux et les montants lus. Le tableau compare la TVA calculée et le TTC attendu aux montants inscrits sur la facture. Ce test se fait à partir de la facture seule.
 
 Le tableau **Décompte** utilise les colonnes Page, Code, Famille, Sous-famille, Désignation, Unité, Quantité du marché, Quantité précédente, Quantité du mois, Quantité cumulée, Prix unitaire HT et Montant HT. Famille, Sous-famille et Désignation sont reprises lorsqu’elles figurent sur l’original. Les variantes d’en-tête comme `S.Famille`, `P.U H.T.V.A` et `Montant H.T.V.A` sont reconnues. Une page sans en-tête peut reprendre la structure d’une page précédente du même PDF si ses lignes correspondent aux colonnes reconnues. Les totaux HT lus et les points à vérifier apparaissent sous le tableau. Le JSON de l’API reste accessible.
 
@@ -128,7 +128,7 @@ Le service redresse les scans lorsqu’il peut déterminer leur orientation. Les
 
 Un tiret seul dans une cellule numérique est lu comme zéro. Une valeur négative conserve son signe, et une cellule vide ou illisible reste à vérifier. Les tableaux de bordereau, décompte et facture affichent les valeurs décimales avec deux chiffres après la virgule. Les données utilisées dans les calculs et dans le JSON conservent leur précision.
 
-Pour une image de décompte ou de texte libre, si GLM-OCR dépasse son délai ou ne peut pas terminer, le test affiche le texte brut reconnu par **Tesseract**, avec le moteur utilisé et un point à vérifier. Avec le profil Docker GPU, GLM-OCR dispose de 160 secondes avant ce secours. L’option **Mode OCR strict** utilise exclusivement GLM-OCR pour les factures et les images et donne jusqu’à 10 minutes au modèle sur la facture. Ce test ne crée aucun dossier.
+Le profil **Texte libre** accepte aussi les images fixes JPG, JPEG et PNG jusqu’à 32 mégapixels. Si GLM-OCR dépasse son délai sur une image ou ne peut pas terminer, le test peut afficher une transcription de secours avec **Tesseract**. L’option **Mode OCR strict** utilise exclusivement GLM-OCR pour lire le document. Ce test ne crée aucun dossier.
 
 ```sh
 cd ai-service

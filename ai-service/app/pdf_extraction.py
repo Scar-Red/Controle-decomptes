@@ -282,7 +282,8 @@ class ScanOcr:
         self.checked_model = not use_glm
 
     def read(
-        self, page_number: int, native: PageRows, render: Callable[[], tuple[bytes, float]],
+        self, page_number: int, image: bytes, scale: float,
+        read_native: Callable[[], list[list[Word]]] | None = None,
     ) -> tuple[int, PageRows, str | None]:
         if not self.checked_model:
             self.glm = GlmOcr.connect()
@@ -292,11 +293,7 @@ class ScanOcr:
         remaining = min(self.glm_deadline - monotonic(), self.page_seconds) if self.glm else 0
         if self.force_glm and remaining <= 0:
             raise GlmOcrError(f"Le délai OCR du document est dépassé avant la page {page_number}.", 504)
-        if remaining <= 0 and (not self.executable or self.tesseract_budget <= 0):
-            return page_number, native, None
-
-        image, scale = render()
-        if self.table:
+        if self.table and (remaining > 0 or (self.executable and self.tesseract_budget > 0)):
             self.rotation = scan_rotation(image, self.orientation_tool, self.rotation)
             image = rotate_scan(image, self.rotation)
         remaining = min(remaining, self.glm_deadline - monotonic())
@@ -306,12 +303,16 @@ class ScanOcr:
             primary = self.read_glm(self.glm, image, remaining)
             if self.force_glm or (primary.cells and self.usable(primary)):
                 return page_number, primary, "GLM-OCR"
+        fallback = PageRows()
         if self.executable and self.tesseract_budget > 0:
             start = monotonic()
-            fallback = PageRows(words=try_ocr_rows(image, scale, self.executable, self.tesseract_budget))
+            fallback.words = try_ocr_rows(image, scale, self.executable, self.tesseract_budget)
             self.tesseract_budget -= monotonic() - start
-            if fallback.words and (self.usable(fallback) or sum(map(len, fallback.words)) > sum(map(len, native.words))):
+            if fallback.words and self.usable(fallback):
                 return page_number, fallback, "Tesseract"
+        native = PageRows(words=read_native()) if read_native is not None else PageRows()
+        if sum(map(len, fallback.words)) > sum(map(len, native.words)) and not self.usable(native):
+            return page_number, fallback, "Tesseract"
         return page_number, native, None
 
     def read_glm(self, glm: GlmOcr, image: bytes, seconds: float) -> PageRows:
@@ -346,7 +347,7 @@ def document_pages(
             usable, table=table, force_glm=force_glm, single_image=True, preview_seconds=preview_seconds, use_glm=use_glm,
         )
         image = normalize_image(content, extension)
-        yield ocr.read(1, PageRows(), lambda: (image, 1.0))
+        yield ocr.read(1, image, 1.0)
     else:
         yield from pdf_pages(
             content, usable, table=table, force_glm=force_glm, preview_seconds=preview_seconds, use_glm=use_glm,
@@ -368,20 +369,14 @@ def pdf_pages(
             if page_count > MAX_PAGES:
                 raise DocumentReadError(f"Le document PDF dépasse la limite de {MAX_PAGES} pages.")
             for index in range(page_count):
-                page_number = index + 1
-                native = PageRows()
-                if not force_glm and use_glm:
-                    with PDFIUM_LOCK, closing(document[index]) as page:
-                        native.words = native_rows(page)
-                    if usable(native):
-                        yield page_number, native, None
-                        continue
+                with PDFIUM_LOCK, closing(document[index]) as page:
+                    image, scale = render_page(page)
 
-                def render():
-                    with PDFIUM_LOCK, closing(document[index]) as page:
-                        return render_page(page)
+                def read_native(page_index=index):
+                    with PDFIUM_LOCK, closing(document[page_index]) as page:
+                        return native_rows(page)
 
-                yield ocr.read(page_number, native, render)
+                yield ocr.read(index + 1, image, scale, read_native if not force_glm and use_glm else None)
         finally:
             with PDFIUM_LOCK:
                 document.close()

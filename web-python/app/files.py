@@ -11,8 +11,10 @@ MAX_FILE_SIZE = 20 * 1024 * 1024
 MAX_BATCH_SIZE = 100 * 1024 * 1024
 MAX_IMAGE_PIXELS = 32_000_000
 IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
-DOCUMENT_ACCEPT = ",".join((".pdf", *IMAGE_FORMATS))
-DOCUMENT_FORMATS = "PDF, JPG, JPEG ou PNG"
+DOCUMENT_ACCEPT = ".pdf"
+DOCUMENT_FORMATS = "PDF"
+TEXT_ACCEPT = ",".join((DOCUMENT_ACCEPT, *IMAGE_FORMATS))
+TEXT_FORMATS = "PDF, JPG, JPEG ou PNG"
 BOARD_ACCEPT = ".xlsx"
 
 
@@ -33,14 +35,15 @@ class StoredFile:
     size: int = 0
 
 
-def validate_document(upload: Upload, *, workbook: bool = False) -> str:
+def validate_document(upload: Upload, *, workbook: bool = False, allow_images: bool = False) -> str:
     """Check the document format and return a safe filename for transmission or storage."""
     original = (upload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
     stem, extension = Path(original).stem, Path(original).suffix.lower()
     if workbook and extension != BOARD_ACCEPT:
         raise FileError("Sélectionnez un bordereau Excel au format .xlsx.")
-    if not workbook and extension != ".pdf" and extension not in IMAGE_FORMATS:
-        raise FileError(f"Sélectionnez un document {DOCUMENT_FORMATS}.")
+    if not workbook and extension != DOCUMENT_ACCEPT and not (allow_images and extension in IMAGE_FORMATS):
+        formats = TEXT_FORMATS if allow_images else DOCUMENT_FORMATS
+        raise FileError(f"Sélectionnez un document au format {formats}.")
 
     upload.file.seek(0)
     try:
@@ -50,7 +53,7 @@ def validate_document(upload: Upload, *, workbook: bool = False) -> str:
         if workbook:
             if upload.file.read(4) != b"PK\x03\x04":
                 raise FileError("Le contenu du fichier ne correspond pas à un classeur XLSX.")
-        elif extension == ".pdf":
+        elif extension == DOCUMENT_ACCEPT:
             if b"%PDF-" not in upload.file.read(1024):
                 raise FileError("Le contenu du fichier ne correspond pas à son format.")
         else:

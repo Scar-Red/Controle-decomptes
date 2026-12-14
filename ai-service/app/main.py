@@ -21,12 +21,14 @@ from .schemas import (
 
 
 MAX_UPLOAD_SIZE = 20 * 1024 * 1024
-DOCUMENT_EXTENSIONS = frozenset((".pdf", *IMAGE_FORMATS))
+PDF_EXTENSIONS = frozenset({".pdf"})
+DOCUMENT_EXTENSIONS = PDF_EXTENSIONS.union(IMAGE_FORMATS)
 UPLOAD_ERRORS = {
     413: {"description": "Fichier supérieur à 20 Mio"},
     415: {"description": "Format autre que PDF, JPG, JPEG ou PNG"},
     422: {"description": "Document vide, endommagé ou hors limites"},
 }
+PDF_UPLOAD_ERRORS = {**UPLOAD_ERRORS, 415: {"description": "Fichier PDF exigé"}}
 
 app = FastAPI(
     title="Contrôle des décomptes",
@@ -45,7 +47,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-LegacyXlsx = Annotated[bool, Query(include_in_schema=False)]
+LegacyUpload = Annotated[bool, Query(include_in_schema=False)]
 
 
 def read_upload(file: UploadFile, extensions: Collection[str] = DOCUMENT_EXTENSIONS) -> tuple[bytes, str]:
@@ -65,8 +67,14 @@ def read_upload(file: UploadFile, extensions: Collection[str] = DOCUMENT_EXTENSI
     return content, extension
 
 
+def read_accounting_upload(file: UploadFile, legacy_xlsx: bool, legacy_image: bool) -> tuple[bytes, str]:
+    extensions = DOCUMENT_EXTENSIONS if legacy_image else PDF_EXTENSIONS
+    return read_upload(file, extensions | {".xlsx"} if legacy_xlsx else extensions)
+
+
 @app.post("/extract-document", response_model=DocumentOcrResult, responses={
     **UPLOAD_ERRORS,
+    415: {"description": "Format incompatible avec le profil d’extraction"},
     502: {"description": "Réponse GLM-OCR invalide"},
     503: {"description": "Modèle GLM-OCR indisponible"},
     504: {"description": "Délai GLM-OCR dépassé"},
@@ -74,10 +82,10 @@ def read_upload(file: UploadFile, extensions: Collection[str] = DOCUMENT_EXTENSI
 def read_with_glm(
     file: Annotated[UploadFile, File()], profile: ExtractionProfile = "texte", allow_fallback: bool = False,
 ) -> DocumentOcrResult:
-    content, extension = read_upload(file)
+    content, extension = read_upload(file, DOCUMENT_EXTENSIONS if profile == "texte" else PDF_EXTENSIONS)
     if profile == "facture" and allow_fallback:
         return DocumentOcrResult(engine="Lecture locale", profile=profile, result=extract_invoice(content, extension))
-    if profile == "decompte" and allow_fallback and extension == ".pdf":
+    if profile == "decompte" and allow_fallback:
         return DocumentOcrResult(
             engine="Lecture locale", profile=profile, result=extract_statement(content, extension, preview_seconds=GLM_PREVIEW_SECONDS),
         )
@@ -114,17 +122,21 @@ def read_with_glm(
     return DocumentOcrResult(profile=profile, result=result)
 
 
-@app.post("/extract", response_model=ExtractionResult, responses=UPLOAD_ERRORS)
-def extract(file: Annotated[UploadFile, File()], legacy_xlsx: LegacyXlsx = False) -> ExtractionResult:
-    content, extension = read_upload(file, DOCUMENT_EXTENSIONS | {".xlsx"} if legacy_xlsx else DOCUMENT_EXTENSIONS)
+@app.post("/extract", response_model=ExtractionResult, responses=PDF_UPLOAD_ERRORS)
+def extract(
+    file: Annotated[UploadFile, File()], legacy_xlsx: LegacyUpload = False, legacy_image: LegacyUpload = False,
+) -> ExtractionResult:
+    content, extension = read_accounting_upload(file, legacy_xlsx, legacy_image)
     if extension == ".xlsx":
         return extract_xlsx(content)
     return extract_statement(content, extension, preview_seconds=GLM_PREVIEW_SECONDS)
 
 
-@app.post("/extract-invoice", response_model=InvoiceExtraction, responses=UPLOAD_ERRORS)
-def read_invoice(file: Annotated[UploadFile, File()], legacy_xlsx: LegacyXlsx = False) -> InvoiceExtraction:
-    content, extension = read_upload(file, DOCUMENT_EXTENSIONS | {".xlsx"} if legacy_xlsx else DOCUMENT_EXTENSIONS)
+@app.post("/extract-invoice", response_model=InvoiceExtraction, responses=PDF_UPLOAD_ERRORS)
+def read_invoice(
+    file: Annotated[UploadFile, File()], legacy_xlsx: LegacyUpload = False, legacy_image: LegacyUpload = False,
+) -> InvoiceExtraction:
+    content, extension = read_accounting_upload(file, legacy_xlsx, legacy_image)
     return extract_invoice(content, extension)
 
 

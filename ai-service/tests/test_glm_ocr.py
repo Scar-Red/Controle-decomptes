@@ -123,29 +123,27 @@ def test_transformers_loads_only_local_safetensors(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize(("path", "extension", "format", "content", "prompt"), [
+@pytest.mark.parametrize(("path", "content", "prompt"), [
     (
         "/extract",
-        "jpg", "JPEG",
         "Code Unit Quantit Quantit prcidente Quantit du mois Quantit cumul Prix unitaire HT Montant HT\n"
         "A102 m3 3 2 1 3 250,00 750,00",
         "Table Recognition:",
     ),
     (
         "/extract-invoice",
-        "jpeg", "JPEG",
         "Total HT : 1000,00\nTaux TVA : 20%\nTotal TVA : 200,00\nTotal TTC : 1200,00",
         "Text Recognition:",
     ),
 ])
 @pytest.mark.parametrize("preview", [False, True])
-def test_glm_recognizes_images_and_keeps_review(monkeypatch, tmp_path, path, extension, format, content, prompt, preview):
+def test_glm_reads_even_native_pdf_as_image_and_keeps_review(monkeypatch, tmp_path, path, content, prompt, preview):
     sent = fixture_transformers(monkeypatch, tmp_path, content)
     monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
     profile = {"/extract": "decompte", "/extract-invoice": "facture"}[path]
     request_path = f"/extract-document?profile={profile}" if preview else path
     with TestClient(app) as client:
-        response = client.post(request_path, files={"file": (f"scan.{extension}", scan(format))})
+        response = client.post(request_path, files={"file": ("natif.pdf", pdf())})
     assert response.status_code == 200
     result = response.json()
     if preview:
@@ -176,6 +174,39 @@ def test_pdf_preview_transcribes_native_pdf_with_glm(monkeypatch, tmp_path):
         "result": {"pages": [{"page": 1, "text": "Résultat OCR\nDeuxième ligne"}], "issues": []},
     }
     assert sent == [(tmp_path, "cpu"), "Text Recognition:"]
+
+
+def test_statement_renders_and_reads_all_pdf_pages_in_order(monkeypatch):
+    output = BytesIO()
+    with Image.new("RGB", (400, 100), "white") as first, Image.new("RGB", (400, 100), "black") as second:
+        first.save(output, format="PDF", save_all=True, append_images=[second])
+    seen = []
+
+    class Model:
+        def read(self, image, *, table, timeout, required):
+            assert table and timeout > 0 and not required
+            with Image.open(BytesIO(image)) as page:
+                assert page.format == "PNG"
+                seen.append(page.convert("RGB").getpixel((0, 0)))
+            header = ["Code", "Unité", "Quantité du marché", "Quantité précédente", "Quantité du mois",
+                      "Quantité cumulée", "Prix unitaire HT", "Montant HT"]
+            return [header, [f"A{len(seen)}", "m3", "4", "1", "1", "2", "50", "100"]]
+
+    monkeypatch.setattr("app.pdf_extraction.GlmOcr.connect", Model)
+    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
+    with TestClient(app) as client:
+        response = client.post("/extract", files={"file": ("decompte.pdf", output.getvalue())})
+    assert response.status_code == 200
+    assert [(line["page"], line["code"]) for line in response.json()["lines"]] == [(1, "A1"), (2, "A2")]
+    assert seen == [(255, 255, 255), (0, 0, 0)]
+
+
+@pytest.mark.parametrize("route", ["/extract", "/extract-invoice", "/extract-document?profile=decompte",
+                                  "/extract-document?profile=facture"])
+def test_accounting_extraction_rejects_new_image_uploads(route):
+    with TestClient(app) as client:
+        response = client.post(route, files={"file": ("scan.png", scan("PNG"))})
+    assert response.status_code == 415
 
 
 def test_preview_reports_model_unavailable_and_refuses_excel_and_mislabeled_images(monkeypatch, tmp_path):
@@ -226,12 +257,12 @@ def test_image_preview_identifies_fallback_text_after_timeout(monkeypatch, tmp_p
     monkeypatch.setattr("app.pdf_extraction.ocr_rows", lambda *_: [[Word("Transcription", 0, 0, 50)]])
     with TestClient(app) as client:
         response = client.post(
-            "/extract-document?profile=decompte&allow_fallback=true", files={"file": ("scan.jpg", scan("JPEG"))},
+            "/extract-document?profile=texte&allow_fallback=true", files={"file": ("scan.jpg", scan("JPEG"))},
         )
     assert response.status_code == 200
     payload = response.json()
     assert payload["engine"] == "Tesseract"
-    assert payload["profile"] == "decompte"
+    assert payload["profile"] == "texte"
     assert payload["result"]["pages"] == [{"page": 1, "text": "Transcription"}]
     assert "délai" in payload["result"]["issues"][0]
 
@@ -246,7 +277,7 @@ def test_unavailable_or_unusable_glm_uses_tesseract(monkeypatch, tmp_path, ready
         [Word("Total TTC 1200,00", 0, 20, 50)],
     ])
     with TestClient(app) as client:
-        result = client.post("/extract-invoice", files={"file": ("scan.png", scan("PNG"))}).json()
+        result = client.post("/extract-invoice?legacy_image=true", files={"file": ("scan.png", scan("PNG"))}).json()
     assert len(sent) == (2 if ready else 0)
     assert result["fields"]["amount_ttc"] == "1200.00"
     assert "Tesseract" in result["issues"][0]

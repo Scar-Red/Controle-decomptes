@@ -6,7 +6,9 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.datastructures import UploadFile
 
 from .db import User
-from .files import BOARD_ACCEPT, DOCUMENT_ACCEPT, DOCUMENT_FORMATS, IMAGE_FORMATS, MAX_FILE_SIZE, FileError, validate_document
+from .files import (
+    BOARD_ACCEPT, DOCUMENT_FORMATS, IMAGE_FORMATS, MAX_FILE_SIZE, TEXT_ACCEPT, TEXT_FORMATS, FileError, validate_document,
+)
 from .web import EXTRACTION_PREVIEW_PATH, ActiveUser, Form, field, render, store_for
 from .workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, DocumentControlError, evaluate_invoice
 
@@ -48,7 +50,8 @@ def preview_page(request: Request, user: User, profile: str = "texte", **context
         profiles=PROFILES if user.can_review else {"bordereau": PROFILES["bordereau"]},
         selected_profile=profile,
         board_accept=BOARD_ACCEPT,
-        ocr_accept=DOCUMENT_ACCEPT,
+        text_accept=TEXT_ACCEPT,
+        text_formats=TEXT_FORMATS,
         **context,
     )
 
@@ -64,6 +67,7 @@ def preview_form(request: Request, user: ActiveUser):
 def preview_extraction(request: Request, user: ActiveUser, form: Form):
     profile = field(form, "profile")
     workbook = profile == "bordereau"
+    allow_images = profile == "texte"
     if not (user.can_review or (workbook and user.can_create_market)):
         raise HTTPException(403)
     glm_only = field(form, "glm_only") == "1"
@@ -73,13 +77,16 @@ def preview_extraction(request: Request, user: ActiveUser, form: Form):
     upload = form.get("file")
     try:
         if not isinstance(upload, UploadFile) or not upload.filename:
-            raise FileError("Sélectionnez un bordereau Excel au format .xlsx." if workbook else f"Sélectionnez un document {DOCUMENT_FORMATS}.")
+            formats = TEXT_FORMATS if allow_images else DOCUMENT_FORMATS
+            raise FileError(
+                "Sélectionnez un bordereau Excel au format .xlsx." if workbook else f"Sélectionnez un document au format {formats}."
+            )
         if upload.size is not None and upload.size > MAX_FILE_SIZE:
             return preview_page(
                 request, user, profile, status_code=413,
                 errors={"file": "Un document ne peut pas dépasser 20 Mio."},
             )
-        name = validate_document(upload, workbook=workbook)
+        name = validate_document(upload, workbook=workbook, allow_images=allow_images)
         document_control = DocumentControl(store_for(request))
         if workbook:
             payload = document_control.extract_upload(name, upload.file, "/extract-board")

@@ -477,7 +477,7 @@ def register_pages(app: FastAPI):
         try:
             upload = upload_field(form, "invoice")
             if upload is None:
-                raise FileError(f"Sélectionnez une facture {DOCUMENT_FORMATS}.")
+                raise FileError(f"Sélectionnez une facture au format {DOCUMENT_FORMATS}.")
             stored = store.save(upload, "factures")
             Workflow(db, store).attach_invoice(user, statement_id, stored)
         except FileError as error:

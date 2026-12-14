@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_board_table.html" import board_table %}
 {% set workbook = selected_profile == 'bordereau' %}
+{% set free_text = selected_profile == 'texte' %}
 {% block title %}Extraction de documents · Contrôle des décomptes{% endblock %}
 {% block content %}
 <header class="page-heading">
@@ -26,8 +27,9 @@
                 </select>
                 {{ ui.field_error(validation, 'profile') }}
             </div>
-            {{ ui.input('file', 'Document', validation, values, 'file', true, accept=board_accept if workbook else ocr_accept) }}
-            <p class="note" id="ocr-formats" {% if workbook %}hidden{% endif %}>{{ document_formats }} · 20 Mio maximum.</p>
+            {{ ui.input('file', 'Document', validation, values, 'file', true, accept=board_accept if workbook else text_accept if free_text else document_accept) }}
+            <p class="note" id="pdf-format" {% if workbook or free_text %}hidden{% endif %}>{{ document_formats }} · 20 Mio maximum.</p>
+            <p class="note" id="text-formats" {% if not free_text %}hidden{% endif %}>{{ text_formats }} · 20 Mio maximum.</p>
             <p class="note" id="board-format" {% if not workbook %}hidden{% endif %}>Classeur Excel (.xlsx) · 20 Mio maximum.</p>
             <div id="strict-ocr" {% if workbook %}hidden{% endif %}>
                 <label class="control-check">
@@ -94,13 +96,15 @@
     const strictOcr = document.getElementById("strict-ocr");
     function updateDocumentFormat() {
         const workbook = profileField.value === "bordereau";
-        const accept = workbook ? {{ board_accept|tojson }} : {{ ocr_accept|tojson }};
+        const freeText = profileField.value === "texte";
+        const accept = workbook ? {{ board_accept|tojson }} : freeText ? {{ text_accept|tojson }} : {{ document_accept|tojson }};
         if (documentField.accept !== accept) {
             documentField.value = "";
             documentField.accept = accept;
             documentField.dispatchEvent(new Event("change"));
         }
-        document.getElementById("ocr-formats").hidden = workbook;
+        document.getElementById("pdf-format").hidden = workbook || freeText;
+        document.getElementById("text-formats").hidden = !freeText;
         document.getElementById("board-format").hidden = !workbook;
         strictOcr.hidden = workbook;
         strictOcr.querySelector("input").disabled = workbook;

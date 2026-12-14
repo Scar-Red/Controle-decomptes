@@ -319,7 +319,7 @@ def test_pdf_without_readable_table_requests_review(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(("filename", "status"), [
-    ("decompte.pdf", 422), ("decompte.png", 422), ("decompte.jpeg", 422),
+    ("decompte.pdf", 422), ("decompte.png", 415), ("decompte.jpeg", 415),
     ("decompte.xlsx", 415), ("decompte.xls", 415),
 ])
 def test_unreadable_or_unsupported_file(filename, status):
