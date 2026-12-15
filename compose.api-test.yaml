@@ -1,0 +1,7 @@
+services:
+  web:
+    environment:
+      CONTROLE_API_DOCS: "1"
+  ai:
+    ports:
+      - 127.0.0.1:8001:8001

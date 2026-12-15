@@ -1,0 +1,20 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes'
+order: 2000
+description: Statement Deposit
+body:
+  type: formdata
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+    type: text
+  - key: marche_id
+    value: '{{market_id}}'
+    type: text
+  - key: period
+    value: 2026-02
+    type: text
+  - key: file
+    type: file
+    src: ''

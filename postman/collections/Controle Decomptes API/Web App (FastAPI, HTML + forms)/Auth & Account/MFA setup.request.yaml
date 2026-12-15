@@ -1,0 +1,10 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/mfa/configurer'
+order: 14000
+description: Start MFA setup (configurer). Generates the secret/QR code.
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'

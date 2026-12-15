@@ -12,7 +12,7 @@ from sqlalchemy.schema import CreateTable
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from app import auth
+from app.services import auth
 from app.cli import main
 from app.db import (
     Decompte, Marche, MarcheLine, MarcheVersion, SessionLocal, User,

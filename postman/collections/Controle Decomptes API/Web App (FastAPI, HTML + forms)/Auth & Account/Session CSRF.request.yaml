@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/api/csrf'
+order: 2500
+description: Récupère le jeton CSRF de la session connectée dans le profil de test.

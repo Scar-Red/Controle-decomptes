@@ -6,8 +6,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.accounts import RateLimit
-from app.auth import hash_password
+from app.controllers.accounts import RateLimit
+from app.services.auth import hash_password
 from app.db import SessionLocal, User, create_schema, get_engine
 from app.main import create_app
 from test_web import image_bytes
@@ -30,7 +30,7 @@ def preview_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'control.sqlite'}")
     monkeypatch.setenv("STORAGE_ROOT", str(originals))
     monkeypatch.setenv("AI_SERVICE_URL", "http://ai:8001")
-    monkeypatch.setattr("app.accounts.limiter", RateLimit())
+    monkeypatch.setattr("app.controllers.accounts.limiter", RateLimit())
     get_engine.cache_clear()
     engine = get_engine()
     try:
@@ -61,7 +61,7 @@ def install_transport(monkeypatch, handler):
     def upstream_client(**kwargs):
         return client_type(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr("app.workflow.httpx.Client", upstream_client)
+    monkeypatch.setattr("app.services.workflow.httpx.Client", upstream_client)
 
 
 @pytest.mark.parametrize(

@@ -1,11 +1,12 @@
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
 from openpyxl import Workbook
 
-from app.billing_extraction import build_invoice, extract_invoice
-from app.glm_ocr import output_rows
-from app.pdf_extraction import PageRows
+from app.services.billing_extraction import build_invoice, extract_invoice
+from app.services.glm_ocr import output_rows
+from app.services.pdf_extraction import PageRows
 
 from test_api import client, pdf
 
@@ -124,6 +125,58 @@ def test_invoice_mixed_ocr_keeps_text_around_tables_and_amounts_on_next_line():
     }
 
 
+def test_invoice_reassembles_split_headers_and_reads_the_works_lot():
+    rows = [[line] for line in (
+        "CLIENT : Entreprise exemple", "PROJET : Chantier nord", "LOT : Travaux électriques",
+        "ICE : 001234567890001", "CODE", "N° FACTURE", "DATE", "BAT12", "13/2025", "07/07/2025",
+        "FACTURE TRAVAUX", "DESIGNATION", "MONTANT HT", "Travaux électriques", "1 200,50",
+        "TOTAL HT", "1 200,50 DH",
+    )]
+    result = build_invoice([rows], [])
+    assert result.details.works_scope == "Travaux électriques"
+    assert (result.details.code, result.details.number, result.details.date) == ("BAT12", "13/2025", "07/07/2025")
+    assert [item.model_dump(mode="json") for item in result.items] == [
+        {"designation": "Travaux électriques", "amount_ht": "1200.50"},
+    ]
+
+
+def test_split_invoice_header_does_not_turn_the_title_into_reference_values():
+    rows = [["CLIENT : Entreprise exemple"], ["CODE"], ["N° FACTURE"], ["DATE"], ["FACTURE TRAVAUX 07/07/2025"]]
+    result = build_invoice([rows], [])
+    assert (result.details.code, result.details.number, result.details.date) == (None, None, None)
+
+
+def test_invoice_prefers_printed_net_ht_and_keeps_conflicting_net_values_for_review():
+    first_page = [["TOTAL HT", "1000,00"], ["TVA 20 %", "200,00"], ["TOTAL TTC", "1200,00"]]
+    appendix = [["TOTAL HT", "1250,00"], ["TOTAL NET HT", "1000,00"]]
+    result = build_invoice([first_page, appendix], [])
+    assert result.fields.amount_ht == Decimal("1000.00")
+    assert result.issues == []
+
+    result = build_invoice([first_page, appendix, [["TOTAL NET HT", "1001,00"]]], [])
+    assert result.fields.amount_ht is None
+    assert any("plusieurs valeurs" in issue for issue in result.issues)
+
+
+def test_invoice_recovers_the_title_printed_vertically_beside_references(monkeypatch):
+    def pages(*_, use_glm, **kwargs):
+        if use_glm:
+            yield 1, PageRows(cells=[
+                ["CLIENT : Entreprise exemple"], ["CODE N° FACTURE DATE"], ["BAT12 01062025 30/06/2025"],
+                ["DESIGNATION MONTANT HT"], ["Travaux électriques", "1000"],
+                ["TOTAL HT", "1000"], ["TVA 20 %", "200"], ["TOTAL TTC", "1200"],
+            ]), "GLM-OCR"
+        else:
+            yield 1, PageRows(cells=[
+                ["FACTURE"], ["BAT12", "01062025"], ["TRAVAUX", "30/06/2025"],
+            ]), "Tesseract"
+
+    monkeypatch.setattr("app.services.billing_extraction.document_pages", pages)
+    result = extract_invoice(b"fixture", ".pdf")
+    assert result.details.document_type == "FACTURE TRAVAUX"
+    assert result.details.number == "01062025"
+
+
 def test_invoice_recovery_completes_partial_page_reads_without_overwriting_values(monkeypatch):
     def pages(*_, use_glm, **kwargs):
         if use_glm:
@@ -135,7 +188,7 @@ def test_invoice_recovery_completes_partial_page_reads_without_overwriting_value
                 ["TOTAL HT", "5001,00"], ["TVA", "1", "000,00"], ["RESTE A REGLER TTC", "6000,00"],
             ]), "Tesseract"
 
-    monkeypatch.setattr("app.billing_extraction.document_pages", pages)
+    monkeypatch.setattr("app.services.billing_extraction.document_pages", pages)
     result = extract_invoice(b"fixture", ".pdf")
     assert result.details.client == "Entreprise exemple" and result.details.number == "F003"
     assert result.fields.model_dump(mode="json") == {

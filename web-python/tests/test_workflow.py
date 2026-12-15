@@ -14,9 +14,12 @@ from sqlalchemy.orm import sessionmaker
 from app.db import (
     Decompte, DecompteEvent, Marche, MarcheLine, MarcheVersion, PythonJob, User, build_engine, create_schema, utcnow,
 )
-from app.files import FileStore
-from app.worker import claim_job, finish_job, process_one
-from app.workflow import Deposit, DocumentControl, DocumentControlError, Workflow, WorkflowError, evaluate_invoice
+from app.utils.files import FileStore
+from app.worker import claim_job, finish_job, process_one, queued_file
+from app.services.workflow import (
+    Deposit, DocumentControl, DocumentControlError, Workflow, WorkflowError, evaluate_invoice,
+    invoice_statement_comparison, statement_identity,
+)
 
 
 LINE = {
@@ -143,6 +146,8 @@ def test_invoices_and_denied_decisions_gate_the_statement(workflow_state):
         service.review_invoice(bureau, identifier, invoice.id, INVOICE)
         assert invoice.status == "CONFORME"
         record = db.get(Decompte, identifier)
+        with pytest.raises(WorkflowError, match="Confirmez le total HT du décompte"):
+            service.decide(bureau, identifier, "valider")
         record.totals = [{"page": None, "amount_ht": "10000"}]
         db.commit()
         with pytest.raises(WorkflowError, match="dépasse 100 DH"):
@@ -153,6 +158,122 @@ def test_invoices_and_denied_decisions_gate_the_statement(workflow_state):
         db.commit()
         service.decide(bureau, identifier, "valider")
         assert db.get(Decompte, identifier).status == "VALIDE"
+
+
+def test_invoice_can_be_attached_before_statement_extraction_finishes(workflow_state):
+    factory, files, direction_id, bureau_id, market_id = workflow_state
+    control = FixtureControl()
+    with factory() as db:
+        bureau = db.get(User, bureau_id)
+        service = Workflow(db, files, control)
+        statement, = service.deposit_batch(bureau, market_id, [Deposit("2025-01", store(files))])
+        assert service.can_attach_invoice(statement) and not service.can_edit(statement)
+        denied = store(files, "denied.pdf", "factures")
+        with pytest.raises(WorkflowError) as error:
+            service.attach_invoice(db.get(User, direction_id), statement.id, denied)
+        assert error.value.status_code == 403
+        assert not files.open_path(denied.path).exists()
+        attached = service.attach_invoice(bureau, statement.id, store(files, "attached.pdf", "factures"))
+        assert service.current_invoice(statement.id).id == attached.id
+        assert statement.status == "EXTRACTION_EN_COURS"
+        newer, = service.deposit_batch(bureau, market_id, [Deposit("2025-01", store(files))])
+        assert not service.can_attach_invoice(statement) and service.can_attach_invoice(newer)
+        with pytest.raises(WorkflowError, match="ne peut plus recevoir"):
+            service.attach_invoice(bureau, statement.id, store(files, "superseded.pdf", "factures"))
+
+
+@pytest.mark.parametrize("disposition", ["deleted_before_ocr", "deleted_during_ocr", "rejected"])
+def test_deletion_cancels_pending_invoice_analysis_without_changing_rejection(workflow_state, disposition):
+    factory, files, _, bureau_id, market_id = workflow_state
+    ocr_calls = []
+
+    class ObservedControl(FixtureControl):
+        def extract_invoice(self, *document):
+            ocr_calls.append(document)
+            return super().extract_invoice(*document)
+
+    control = ObservedControl()
+    with factory() as db:
+        service = Workflow(db, files, control)
+        statement, = service.deposit_batch(db.get(User, bureau_id), market_id, [Deposit(
+            "2025-01", store(files), store(files, "invoice.pdf", "factures"),
+        )])
+        statement_id = statement.id
+        original_paths = (statement.file_path, service.current_invoice(statement_id).file_path)
+    assert process_one(factory, files, control)
+
+    job = None
+    if disposition == "deleted_during_ocr":
+        with factory() as db:
+            job = claim_job(db, 10)
+            assert job.kind == "extract_invoice"
+            document = queued_file(db, job)
+        assert document is not None
+        result = control.extract_invoice(*document)
+
+    with factory() as db:
+        service = Workflow(db, files, control)
+        actor = db.get(User, bureau_id)
+        if disposition == "rejected":
+            service.decide(actor, statement_id, "rejeter", "Rejet ordinaire.")
+        else:
+            service.delete_statement(actor, statement_id, statement_identity(db.get(Decompte, statement_id)))
+
+    if job is not None:
+        with factory() as db:
+            assert not finish_job(db, Workflow(db, files, control), job, result)
+    elif disposition == "rejected":
+        assert process_one(factory, files, control)
+    assert not process_one(factory, files, control)
+    assert bool(ocr_calls) == (disposition != "deleted_before_ocr")
+
+    with factory() as db:
+        invoice = Workflow(db, files, control).current_invoice(statement_id)
+        if disposition == "rejected":
+            assert invoice.status == "A_CONTROLER"
+            assert any(event.action == "FACTURE_CONTROLE" for event in db.get(Decompte, statement_id).events)
+        else:
+            assert invoice is None and db.get(Decompte, statement_id) is None
+            assert db.scalars(select(PythonJob)).all() == []
+            assert not any(files.open_path(path).exists() for path in original_paths)
+
+
+def test_deleting_a_validated_reference_invalidates_dependent_validations(workflow_state):
+    factory, files, _, bureau_id, market_id = workflow_state
+    with factory() as db:
+        bureau = db.get(User, bureau_id)
+        workflow = Workflow(db, files, FixtureControl())
+        first, later = workflow.deposit_batch(bureau, market_id, [
+            Deposit("2025-01", store(files)), Deposit("2025-02", store(files)),
+        ])
+        ready_extraction(workflow, bureau, first, LINE, files)
+        workflow.decide(bureau, first.id, "valider")
+        later_line = {**LINE, "previous_quantity": "40"}
+        ready_extraction(workflow, bureau, later, later_line, files)
+        workflow.decide(bureau, later.id, "valider")
+        assert workflow.delete_statement(bureau, first.id, statement_identity(first))
+        assert db.get(Decompte, first.id) is None
+        assert later.status == "A_CONTROLER" and later.validated_at is None
+        assert workflow.previous_statement_reference(later)["stale"]
+
+
+def test_invoice_comparison_shows_provisional_difference_and_requires_complete_totals():
+    statement = SimpleNamespace(
+        status="A_CONTROLER", lines=[{"page": 1}, {"page": 2}],
+        totals=[{"page": 1, "amount_ht": "400"}, {"page": 2, "amount_ht": "600"}],
+    )
+    invoice = SimpleNamespace(status="A_CONTROLER", results={"fields": {"amount_ht": "1100.01"}})
+    assert invoice_statement_comparison(statement, invoice) == {
+        "invoice_ht": "1100.01", "statement_ht": "1000", "difference": "100.01",
+        "status": "A_CONTROLER", "tolerance": "100",
+    }
+    statement.status = invoice.status = "CONFORME"
+    assert invoice_statement_comparison(statement, invoice)["status"] == "BLOQUE"
+    invoice.results = {"fields": {"amount_ht": "1100.00"}}
+    assert invoice_statement_comparison(statement, invoice)["status"] == "CONFORME"
+    statement.totals.pop()
+    assert invoice_statement_comparison(statement, invoice)["statement_ht"] is None
+    assert invoice_statement_comparison(statement, invoice)["status"] == "EN_ATTENTE"
 
 
 def test_reprise_and_lease_keep_old_results_from_overwriting(workflow_state):
@@ -189,15 +310,16 @@ def test_scan_shows_control_results_before_review_and_still_requires_confirmatio
         record, = service.deposit_batch(bureau, market_id, [Deposit("2025-01", store(files))])
         line = {**LINE, "previous_quantity": "10", "cumulative_quantity": "50", "amount": "12500"}
         service.store_extraction(record.id, 1, {
-            "lines": [line], "issues": [{"message": "Confirmez les valeurs lues par OCR."}],
+            "lines": [line], "issues": [{"rule": "RM-07", "message": "Confirmez les valeurs lues par OCR.",
+                                         "evidence": {"page": 1, "ocr": "GLM-OCR"}}],
         })
         db.commit()
         assert record.status == "A_CONTROLER"
         assert [anomaly["rule"] for anomaly in record.anomalies] == ["RM-04"]
         with pytest.raises(WorkflowError, match="doit être contrôlé"):
             service.decide(bureau, record.id, "valider", "Report confirmé.")
-        service.correct_lines(bureau, record.id, [LINE])
-        assert record.status == "CONFORME"
+        service.confirm_extraction(bureau, record.id)
+        assert record.lines == [line] and record.status == "EN_ALERTE"
 
 
 def test_previous_statement_uses_latest_active_version_and_rejects_retroactive_validation(workflow_state):
@@ -216,8 +338,16 @@ def test_previous_statement_uses_latest_active_version_and_rejects_retroactive_v
         later_line = {**LINE, "previous_quantity": "75", "cumulative_quantity": "115", "amount": "28750"}
         ready_extraction(service, actor, replacement, replacement_line, files)
         ready_extraction(service, actor, later, later_line, files)
+        assert service.previous_statement_reference(later) == {
+            "id": first.id, "period": "2025-01", "version": 1, "known": True, "stale": False,
+        }
         service.decide(actor, replacement.id, "valider")
         assert first.superseded_at is not None and replacement.superseded_at is None
+        assert service.previous_statement_reference(later)["stale"]
+        service.recheck(actor, later.id)
+        assert service.previous_statement_reference(later) == {
+            "id": replacement.id, "period": "2025-01", "version": 2, "known": True, "stale": False,
+        }
         service.decide(actor, later.id, "valider")
         assert control.previous_statements[-1] == {
             "source": f"Décompte #{replacement.id} · 2025-01 · v2",

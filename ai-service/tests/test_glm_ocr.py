@@ -7,10 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from app.glm_ocr import load_transformers, output_rows
+from app.services.glm_ocr import load_transformers, output_rows
 from app.main import app
-from app.pdf_extraction import GLM_PREVIEW_SECONDS, PageRows, Word, normalize_image
-from app.statement_scan import png, rotate_scan, table_strips
+from app.services.pdf_extraction import GLM_PREVIEW_SECONDS, PageRows, Word, normalize_image
+from app.utils.statement_scan import png, rotate_scan, table_strips
 from test_api import pdf
 
 
@@ -85,7 +85,7 @@ def fixture_transformers(monkeypatch, tmp_path, content, *, ready=True):
         assert directory == tmp_path
         return Processor(), Model(), nullcontext
 
-    monkeypatch.setattr("app.glm_ocr.load_transformers", load)
+    monkeypatch.setattr("app.services.glm_ocr.load_transformers", load)
     return sent
 
 
@@ -139,7 +139,7 @@ def test_transformers_loads_only_local_safetensors(monkeypatch, tmp_path):
 @pytest.mark.parametrize("preview", [False, True])
 def test_glm_reads_even_native_pdf_as_image_and_keeps_review(monkeypatch, tmp_path, path, content, prompt, preview):
     sent = fixture_transformers(monkeypatch, tmp_path, content)
-    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
+    monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
     profile = {"/extract": "decompte", "/extract-invoice": "facture"}[path]
     request_path = f"/extract-document?profile={profile}" if preview else path
     with TestClient(app) as client:
@@ -192,8 +192,8 @@ def test_statement_renders_and_reads_all_pdf_pages_in_order(monkeypatch):
                       "Quantité cumulée", "Prix unitaire HT", "Montant HT"]
             return [header, [f"A{len(seen)}", "m3", "4", "1", "1", "2", "50", "100"]]
 
-    monkeypatch.setattr("app.pdf_extraction.GlmOcr.connect", Model)
-    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
+    monkeypatch.setattr("app.services.pdf_extraction.GlmOcr.connect", Model)
+    monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
     with TestClient(app) as client:
         response = client.post("/extract", files={"file": ("decompte.pdf", output.getvalue())})
     assert response.status_code == 200
@@ -215,8 +215,8 @@ def test_preview_reports_model_unavailable_and_refuses_excel_and_mislabeled_imag
     def forbidden(*args):
         pytest.fail("Le test GLM-OCR ne doit lancer aucun autre moteur.")
 
-    monkeypatch.setattr("app.pdf_extraction.ocr_rows", forbidden)
-    monkeypatch.setattr("app.pdf_extraction.native_rows", forbidden)
+    monkeypatch.setattr("app.services.pdf_extraction.ocr_rows", forbidden)
+    monkeypatch.setattr("app.services.pdf_extraction.native_rows", forbidden)
     with TestClient(app) as client:
         response = client.post("/extract-document", files={"file": ("scan.png", scan("PNG"))})
         assert response.status_code == 503
@@ -229,11 +229,21 @@ def test_preview_reports_model_unavailable_and_refuses_excel_and_mislabeled_imag
 
 def test_pdf_preview_reports_model_timeout(monkeypatch, tmp_path):
     fixture_transformers(monkeypatch, tmp_path, "")
-    monkeypatch.setattr("app.glm_ocr.monotonic", iter([0.0, 0.0, GLM_PREVIEW_SECONDS + 1]).__next__)
+    monkeypatch.setattr("app.services.glm_ocr.monotonic", iter([0.0, 0.0, GLM_PREVIEW_SECONDS + 1]).__next__)
     with TestClient(app) as client:
         response = client.post("/extract-document", files={"file": ("scan.pdf", scan())})
     assert response.status_code == 504
     assert "GLM-OCR a dépassé le délai" in response.json()["detail"]
+
+
+def test_invoice_pdf_keeps_time_for_inference_after_model_initialization(monkeypatch, tmp_path):
+    fixture_transformers(monkeypatch, tmp_path, "Total HT : 1000,00\nTVA 20% : 200,00\nTotal TTC : 1200,00")
+    monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
+    monkeypatch.setattr("app.services.glm_ocr.monotonic", iter([0.0, 61.0, 62.0]).__next__)
+    with TestClient(app) as client:
+        response = client.post("/extract-invoice", files={"file": ("scan.pdf", scan())})
+    assert response.status_code == 200
+    assert response.json()["fields"]["amount_ttc"] == "1200.00"
 
 
 @pytest.mark.parametrize("cuda", [False, True])
@@ -241,7 +251,7 @@ def test_dense_image_preview_allows_inference_beyond_the_pdf_page_limit(monkeypa
     fixture_transformers(monkeypatch, tmp_path, "Texte numérisé")
     if cuda:
         monkeypatch.setenv("GLM_OCR_DEVICE", "cuda")
-    monkeypatch.setattr("app.glm_ocr.monotonic", iter([0.0, 61.0, 62.0]).__next__)
+    monkeypatch.setattr("app.services.glm_ocr.monotonic", iter([0.0, 61.0, 62.0]).__next__)
     with TestClient(app) as client:
         response = client.post(
             "/extract-document", params={"allow_fallback": cuda}, files={"file": ("scan.jpg", scan("JPEG"))},
@@ -252,9 +262,9 @@ def test_dense_image_preview_allows_inference_beyond_the_pdf_page_limit(monkeypa
 
 def test_image_preview_identifies_fallback_text_after_timeout(monkeypatch, tmp_path):
     fixture_transformers(monkeypatch, tmp_path, "")
-    monkeypatch.setattr("app.glm_ocr.monotonic", iter([0.0, 0.0, 61.0]).__next__)
-    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: "tesseract")
-    monkeypatch.setattr("app.pdf_extraction.ocr_rows", lambda *_: [[Word("Transcription", 0, 0, 50)]])
+    monkeypatch.setattr("app.services.glm_ocr.monotonic", iter([0.0, 0.0, 61.0]).__next__)
+    monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: "tesseract")
+    monkeypatch.setattr("app.services.pdf_extraction.ocr_rows", lambda *_: [[Word("Transcription", 0, 0, 50)]])
     with TestClient(app) as client:
         response = client.post(
             "/extract-document?profile=texte&allow_fallback=true", files={"file": ("scan.jpg", scan("JPEG"))},
@@ -270,8 +280,8 @@ def test_image_preview_identifies_fallback_text_after_timeout(monkeypatch, tmp_p
 @pytest.mark.parametrize(("ready", "content"), [(False, ""), (True, "page sans totaux identifiables")])
 def test_unavailable_or_unusable_glm_uses_tesseract(monkeypatch, tmp_path, ready, content):
     sent = fixture_transformers(monkeypatch, tmp_path, content, ready=ready)
-    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: "tesseract")
-    monkeypatch.setattr("app.pdf_extraction.ocr_rows", lambda *_: [
+    monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: "tesseract")
+    monkeypatch.setattr("app.services.pdf_extraction.ocr_rows", lambda *_: [
         [Word("Total HT 1000,00", 0, 0, 50)],
         [Word("Total TVA 200,00", 0, 10, 50)],
         [Word("Total TTC 1200,00", 0, 20, 50)],
@@ -307,7 +317,7 @@ def test_statement_profile_keeps_classifications_and_reads_continuation_pages(mo
             assert usable(rows)
             yield number, rows, "GLM-OCR"
 
-    monkeypatch.setattr("app.pdf_extraction.document_pages", pages)
+    monkeypatch.setattr("app.services.pdf_extraction.document_pages", pages)
     with TestClient(app) as client:
         response = client.post("/extract-document?profile=decompte&allow_fallback=true", files={"file": ("scan.pdf", scan())})
     assert response.status_code == 200

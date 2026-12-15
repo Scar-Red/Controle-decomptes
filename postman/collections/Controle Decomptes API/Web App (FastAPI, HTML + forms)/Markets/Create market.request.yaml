@@ -1,0 +1,38 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/marches'
+order: 3000
+description: Market Save
+body:
+  type: formdata
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+    type: text
+  - key: reference
+    value: M-2026-001
+    type: text
+  - key: name
+    value: Marché exemple
+    type: text
+  - key: client
+    value: Client exemple
+    type: text
+  - key: prestataire
+    value: Prestataire exemple
+    type: text
+  - key: amount_ht
+    value: '1000.00'
+    type: text
+  - key: starts_on
+    value: '2026-01-01'
+    type: text
+  - key: due_on
+    value: '2026-12-31'
+    type: text
+  - key: bureau_id
+    value: '{{bureau_id}}'
+    type: text
+  - key: file
+    type: file
+    src: ''

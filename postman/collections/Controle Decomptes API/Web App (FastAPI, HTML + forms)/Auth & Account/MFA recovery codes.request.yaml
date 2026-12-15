@@ -1,0 +1,12 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/mfa/secours'
+order: 17000
+description: Regenerate MFA recovery codes (secours). Password field is a placeholder.
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: current_password
+    value: '{{password}}'

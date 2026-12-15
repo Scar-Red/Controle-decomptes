@@ -1,0 +1,12 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/appearance'
+order: 13000
+description: Update appearance. Field "appearance" (light|dark|system) is a placeholder.
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: theme
+    value: light

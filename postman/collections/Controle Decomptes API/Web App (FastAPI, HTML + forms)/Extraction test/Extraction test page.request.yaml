@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/tests/extraction'
+order: 1000
+description: 'Extraction preview page (HTML).'

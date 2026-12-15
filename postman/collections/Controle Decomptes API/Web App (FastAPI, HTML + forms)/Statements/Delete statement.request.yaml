@@ -1,0 +1,15 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/:statement_id/supprimer'
+order: 11000
+description: Delete the statement (supprimer). Destructive.
+pathVariables:
+- key: statement_id
+  value: '{{statement_id}}'
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: statement_identity
+    value: '{{statement_identity}}'

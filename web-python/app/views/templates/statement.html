@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% import "_statement_macros.html" as report %}
+{% block title %}Décompte {{ statement.period }} · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set value = values or {} %}
+{% set columns = report.columns %}
+{% set field_labels = report.field_labels %}
+{% set act = '/decomptes/' ~ statement.id %}
+{% set line_results = findings_by_line or {} %}
+{% set contract_rules = ('RM-01', 'RM-02', 'RM-03', 'RM-09') %}
+{% set controls_complete = checked|default(statement.status in ['CONFORME', 'VALIDE']) %}
+{% set invoice_conforme = invoice and invoice.status == 'CONFORME' and invoice_comparison.status|default('EN_ATTENTE') == 'CONFORME' %}
+{% set approval_available = statement.status in ['CONFORME','EN_ALERTE'] and declared_totals and invoice_conforme %}
+
+<header class="page-heading">
+    <div>
+        <div class="action-list">
+            <a class="link" href="/marches/{{ market.id }}">{{ market.reference }} · {{ market.name }}</a>
+            {% if withdrawn %}<span class="badge" data-tone="warning">Retiré</span>{% else %}{{ ui.badge(statement.status) }}{% endif %}
+        </div>
+        <h1>Décompte {{ ui.period(statement.period) }}</h1>
+        {% if statement.superseded_at %}<p class="summary">Version remplacée le {{ ui.date(statement.superseded_at, true) }}.</p>{% endif %}
+    </div>
+    <div class="actions">
+        <a class="button secondary wrap" href="{{ act }}/original">Télécharger {{ statement.file_name }}</a>
+        {{ ui.statement_actions(statement, csrf_token, delete_identity(statement)) }}
+        {% if can_deposit %}
+        <a class="button" href="/dashboard?marche_id={{ market.id }}&amp;period={{ (statement.period|string)[:7]|urlencode }}#depot">Déposer une version</a>
+        {% endif %}
+    </div>
+</header>
+
+<section class="panel" aria-labelledby="documents-title">
+    <header class="panel-head"><h2 id="documents-title">Pièces du contrôle</h2></header>
+    <dl class="panel-body definition-grid document-links">
+        <div><dt>Décompte</dt><dd>Version {{ statement.version }} · {{ ui.date(statement.created_at) }}</dd></div>
+        <div><dt>Bordereau du marché</dt><dd>
+            {% if version and version.source_file_name %}<a class="link" href="/marches/{{ market.id }}/bordereaux/{{ version.id }}/original">Version {{ version.number }}</a>
+            {% elif version %}<a class="link" href="/marches/{{ market.id }}#board-title">Version {{ version.number }}</a>{% else %}—{% endif %}
+        </dd></div>
+        <div><dt>Décompte précédent validé</dt><dd>
+            {% if previous_statement and previous_statement.stale %}À recontrôler
+            {% elif previous_statement and previous_statement.id %}
+            <a class="link" href="/decomptes/{{ previous_statement.id }}">{{ ui.period(previous_statement.period) }} · V{{ previous_statement.version }}</a>
+            {% elif previous_statement and previous_statement.known %}Aucun précédent
+            {% else %}À établir au contrôle{% endif %}
+        </dd></div>
+        <div><dt>Facture</dt><dd>
+            {% if invoice %}<a class="link wrap" href="#facture">{{ invoice.file_name }}</a>
+            {% elif can_attach_invoice %}<a class="link" href="#facture">À joindre</a>
+            {% else %}—{% endif %}
+        </dd></div>
+    </dl>
+    {% if can_recheck and (previous_statement.stale or statement.status == 'A_CONTROLER') %}
+    <form class="panel-foot action-list" action="{{ act }}/recontroler" method="post">
+        {{ ui.token(csrf_token) }}
+        {% if previous_statement.stale %}<p class="note">Le décompte précédent a changé depuis ce contrôle.</p>{% endif %}
+        <button class="button secondary" type="submit">Relancer les contrôles</button>
+    </form>
+    {% endif %}
+    {% if validation.get('deletion') or validation.get('recheck') %}
+    <div class="panel-foot">{{ ui.field_error(validation, 'deletion') }}{{ ui.field_error(validation, 'recheck') }}</div>
+    {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="lines-title">
+    <header class="panel-head">
+        <h2 id="lines-title">Vérification des lignes</h2>
+        {% if controls_complete and not line_results and not general_findings %}
+        <p class="note">Aucun écart sur les lignes.</p>
+        {% endif %}
+        {% if processing and statement.status in ['RECU', 'EXTRACTION_EN_COURS'] %}
+        <a class="link" href="{{ act }}">Actualiser le dossier</a>
+        {% endif %}
+        {% if can_retry %}
+        <form action="{{ act }}/extraire" method="post">
+            {{ ui.token(csrf_token) }}
+            <button class="button secondary" type="submit">Relancer l’extraction</button>
+        </form>
+        {% endif %}
+        {% if can_confirm_extraction %}
+        <form action="{{ act }}/confirmer-lecture" method="post">
+            {{ ui.token(csrf_token) }}
+            <button class="button secondary" type="submit">Confirmer la lecture</button>
+        </form>
+        {% endif %}
+    </header>
+    {% if validation.get('file') or validation.get('lines') or (validation.get('decision') and not can_decide) %}
+    <div class="panel-body">
+        {{ ui.field_error(validation, 'file') }}
+        {{ ui.field_error(validation, 'lines') }}
+        {% if not can_decide %}{{ ui.field_error(validation, 'decision') }}{% endif %}
+    </div>
+    {% endif %}
+    {% if lines %}
+    <p class="panel-body note table-scroll-hint" id="lines-scroll-hint">Faites défiler le tableau pour voir toutes les colonnes.</p>
+    <div class="table-scroll report-scroll" role="region" tabindex="0" aria-label="Prestations extraites" aria-describedby="lines-scroll-hint">
+        <table class="table-report">
+            <caption class="sr-only">Prestations extraites du décompte</caption>
+            <thead><tr>
+                <th scope="col"><span class="sr-only">Ligne</span></th>
+                {% for field, label, numeric in columns %}<th scope="col" data-column="{{ field }}" {% if numeric %}class="right"{% endif %}>{{ label }}</th>{% endfor %}
+                <th scope="col" class="findings-cell">Contrôles des lignes</th>
+            </tr></thead>
+            <tbody>
+            {% for line in lines %}
+            {% set row = line.row_number|default(loop.index) %}
+            {% set findings = line_results.get(row, line_results.get(row|string, [])) %}
+            <tr data-tone="{{ ui.row_tone(findings, controls_complete) }}">
+                <th scope="row" class="number">{{ row }}</th>
+                {% for field, label, numeric in columns %}
+                <td data-column="{{ field }}" class="{{ 'right number' if numeric else 'wrap' }}">{{ ui.decimal(line[field]) if numeric else (line[field] or '—') }}</td>
+                {% endfor %}
+                <td class="findings-cell">
+                    {% set contract_findings = findings|selectattr('rule', 'in', contract_rules)|list %}
+                    {% set quantity_findings = findings|rejectattr('rule', 'in', contract_rules)|list %}
+                    {% if contract_findings %}<div class="finding-group"><p>Bordereau</p>{{ report.inline_findings(contract_findings, field_labels) }}</div>{% endif %}
+                    {% if quantity_findings %}<div class="finding-group"><p>Quantités et montant HT</p>{{ report.inline_findings(quantity_findings, field_labels) }}</div>{% endif %}
+                    {% if not findings %}<span class="note">{{ 'Sans écart' if controls_complete else 'À contrôler' }}</span>{% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty">Aucune ligne extraite.</p>
+    {% endif %}
+
+</section>
+
+<section class="panel" aria-labelledby="totals-title">
+    <header class="panel-head"><h2 id="totals-title">Totaux HT et facture</h2></header>
+    {% if totals_by_scope %}
+    <div class="table-scroll" role="region" tabindex="0" aria-label="Comparaison des totaux HT du décompte">
+        <table>
+            <thead><tr>
+                <th scope="col">Périmètre</th>
+                <th scope="col" class="right">Total HT sur l’original</th>
+                <th scope="col" class="right">Somme des montants HT des lignes</th>
+            </tr></thead>
+            <tbody>
+            {% for scope in totals_by_scope %}
+            <tr>
+                <th scope="row">{{ 'Décompte entier' if scope.page is none else 'Page ' ~ scope.page }}</th>
+                <td class="right number">{{ ui.decimal(scope.declared) }}</td>
+                <td class="right number">{{ ui.decimal(scope.calculated) }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if total_findings or not declared_totals %}
+    <div class="panel-body">
+        {% if total_findings %}
+        {{ report.inline_findings(total_findings, field_labels) }}
+        {% else %}
+        <p class="note">Aucun total HT déclaré n’est renseigné.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+    {% include "_invoice.html" %}
+</section>
+
+{% if general_findings %}
+    <section class="panel" aria-labelledby="checks-title">
+        <header class="panel-head"><h2 id="checks-title">Constats généraux</h2></header>
+        <ul class="list-clean divided">
+            {% for item in general_findings %}
+            <li class="list-row stack" data-tone="{{ ui.row_tone([item]) }}">
+                <div class="action-list">
+                    {{ ui.severity_badge(item.severity) }}
+                    {% if item.rule %}<span class="mono muted">{{ item.rule }}</span>{% endif %}
+                    {% if item.code %}<strong class="mono">{{ item.code }}</strong>{% endif %}
+                </div>
+                <p>{{ item.message }}</p>
+                {{ report.finding_values(item) }}
+                {{ report.evidence(item, field_labels) }}
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+{% endif %}
+
+{% if can_decide or versions %}
+<div class="{{ 'duo' if can_decide and versions else 'stack' }}">
+        {% if can_decide %}
+        <section class="panel" aria-labelledby="decision-title">
+            <header class="panel-head"><h2 id="decision-title">Décision</h2></header>
+            <form action="{{ act }}/decision" method="post" class="panel-body stack">
+                {{ ui.token(csrf_token) }}
+                {% if not invoice %}
+                <p class="note"><a href="#facture" class="link">Joignez la facture du décompte</a> pour terminer la vérification.</p>
+                {% elif not invoice_conforme %}
+                <p class="alert" data-tone="danger">La validation exige une <a href="#facture" class="link">facture conforme</a>.</p>
+                {% elif statement.status == 'EN_ALERTE' %}
+                <p class="alert" data-tone="warning">Une validation en présence d’une alerte exige une justification.</p>
+                {% endif %}
+                <div class="field">
+                    <label for="decision">Action</label>
+                    <select id="decision" name="decision" class="input" required {{ ui.field_state(validation, 'decision') }}>
+                        <option value="">Choisir une décision</option>
+                        {% if approval_available %}<option value="valider" {% if value.get('decision') == 'valider' %}selected{% endif %}>Valider le décompte</option>{% endif %}
+                        <option value="corriger" {% if value.get('decision') == 'corriger' %}selected{% endif %}>Demander une correction</option>
+                        <option value="rejeter" {% if value.get('decision') == 'rejeter' %}selected{% endif %}>Rejeter le décompte</option>
+                    </select>
+                    {{ ui.field_error(validation, 'decision') }}
+                </div>
+                <div class="field">
+                    <label for="decision-justification">Justification</label>
+                    <textarea id="decision-justification" name="justification" class="input" maxlength="2000" {{ ui.field_state(validation, 'justification', 'decision-justification') }}>{{ value.get('justification','') if value.get('decision') else '' }}</textarea>
+                    {{ ui.field_error(validation, 'justification', 'decision-justification') }}
+                    <p class="note">Obligatoire pour un rejet, une demande de correction ou une validation avec alerte.</p>
+                </div>
+                <button class="button" type="submit">Enregistrer la décision</button>
+            </form>
+        </section>
+        {% endif %}
+        {% if versions %}
+        <section class="panel" aria-labelledby="versions-title">
+            <header class="panel-head"><h2 id="versions-title">Autres versions</h2></header>
+            <ul class="list-clean divided">
+                {% for other in versions %}
+                <li><a class="item-link" href="/decomptes/{{ other.id }}">
+                    <strong>Version {{ other.version }}</strong>{{ ui.badge(other.status) }}
+                </a></li>
+                {% endfor %}
+            </ul>
+        </section>
+        {% endif %}
+</div>
+{% endif %}
+
+<section class="panel" aria-labelledby="journal-title">
+    <header class="panel-head"><h2 id="journal-title">Journal du dossier</h2></header>
+    {% set action_labels = {
+        'DEPOT':'Document déposé','RELANCE_EXTRACTION':'Extraction relancée','EXTRACTION':'Extraction terminée',
+        'ECHEC_EXTRACTION':'Échec de l’extraction','REVUE_LIGNES':'Lignes vérifiées','CONTROLE':'Contrôles effectués',
+        'LECTURE_CONFIRMEE':'Lecture OCR confirmée','REFERENCE_SUPPRIMEE':'Décompte précédent supprimé',
+        'REJET':'Décompte rejeté','DEMANDE_CORRECTION':'Correction demandée','VALIDATION':'Décompte validé',
+        'FACTURE_DEPOT':'Facture déposée','FACTURE_CONTROLE':'Facture contrôlée','FACTURE_REVUE':'Montants de la facture vérifiés'
+    } %}
+    {% if events %}
+    <ol class="list-clean divided">
+        {% for event in events %}
+        <li class="list-row">
+            <div class="page-links">
+                <strong>{{ action_labels.get(event.action, event.action) }}</strong>
+                <time class="note" datetime="{{ event.created_at }}">{{ ui.date(event.created_at, true) }}</time>
+            </div>
+            <p class="note">{{ event.actor_name|default(event.actor|default('Système'), true) or 'Système' }}</p>
+            {% if event.justification %}<p class="wrap">{{ event.justification }}</p>{% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty">Aucun événement enregistré.</p>
+    {% endif %}
+</section>
+{% endblock %}

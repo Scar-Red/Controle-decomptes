@@ -1,0 +1,21 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/:statement_id/facture/verifier'
+order: 13000
+description: Verify the invoice against the statement (verifier).
+pathVariables:
+- key: statement_id
+  value: '{{statement_id}}'
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: invoice_id
+    value: '{{invoice_id}}'
+  - key: amount_ht
+    value: '1000.00'
+  - key: amount_ttc
+    value: '1200.00'
+  - key: vat_rate
+    value: '20'

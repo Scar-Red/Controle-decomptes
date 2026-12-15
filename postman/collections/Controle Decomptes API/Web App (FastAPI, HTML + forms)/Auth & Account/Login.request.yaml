@@ -1,0 +1,14 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/login'
+order: 2000
+description: Login
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: email
+    value: '{{email}}'
+  - key: password
+    value: '{{password}}'

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Marchés · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set mode = request.query_params.get('gestion', '') %}
+<header class="page-heading">
+    <h1 id="markets-title">{{ 'Modifier un marché' if can_create and mode == 'modifier' else 'Supprimer un marché' if can_create and mode == 'supprimer' else 'Marchés' if can_create else 'Marchés affectés' }}</h1>
+    {% if can_create %}
+    <details class="actions-menu">
+        <summary class="button">Actions <span class="chevron" aria-hidden="true"></span></summary>
+        <div class="actions-menu-list">
+            <a href="/marches/creer">Ajouter un marché</a>
+            <a href="/marches?gestion=modifier">Modifier un marché</a>
+            <a href="/marches?gestion=supprimer">Supprimer un marché</a>
+        </div>
+    </details>
+    {% endif %}
+</header>
+
+<section class="panel" aria-labelledby="markets-title">
+    <header class="panel-head">
+        <form role="search" class="filter-bar" action="/marches" method="get">
+            {% if can_create and mode in ('modifier', 'supprimer') %}<input type="hidden" name="gestion" value="{{ mode }}">{% endif %}
+            <div class="field">
+                <label for="q" class="sr-only">Référence ou nom du marché</label>
+                <input class="input" id="q" name="q" type="search" placeholder="Référence ou nom" maxlength="255" value="{{ q or '' }}">
+            </div>
+            <button class="button secondary" type="submit">Rechercher</button>
+            {% if q %}<a class="button secondary" href="/marches">Effacer</a>{% endif %}
+        </form>
+    </header>
+    {% if markets %}
+    <div class="table-scroll" role="region" tabindex="0" aria-label="Marchés">
+        <table>
+            <caption class="sr-only">Marchés accessibles</caption>
+            <thead><tr><th scope="col">Référence</th><th scope="col">Marché</th>{% if can_create %}<th scope="col">Actions</th>{% endif %}</tr></thead>
+            <tbody>
+                {% for market in markets %}
+                <tr>
+                    <td class="mono">{{ market.reference }}</td>
+                    <th scope="row" class="wrap"><a class="link" href="/marches/{{ market.id }}">{{ market.name }}</a></th>
+                    {% if can_create %}
+                    <td><div class="row-actions">
+                        {% if mode != 'supprimer' %}<a class="link" href="/marches/{{ market.id }}/modifier">Modifier<span class="sr-only"> {{ market.reference }}</span></a>{% endif %}
+                        {% if mode != 'modifier' and market.id in deletable_market_ids|default([]) %}
+                        <form method="post" action="/marches/{{ market.id }}/supprimer" data-confirm="Supprimer ce marché et son bordereau ?">
+                            {{ ui.token(csrf_token) }}
+                            <input type="hidden" name="market_identity" value="{{ market_identities[market.id] }}">
+                            <button class="link-button danger" type="submit">Supprimer<span class="sr-only"> {{ market.reference }}</span></button>
+                        </form>
+                        {% elif mode == 'supprimer' %}<span class="note">Des décomptes sont rattachés au marché.</span>{% endif %}
+                    </div></td>
+                    {% endif %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty">{{ 'Aucun marché ne correspond à la recherche.' if q else 'Aucun marché accessible.' }}</p>
+    {% endif %}
+</section>
+{% endblock %}

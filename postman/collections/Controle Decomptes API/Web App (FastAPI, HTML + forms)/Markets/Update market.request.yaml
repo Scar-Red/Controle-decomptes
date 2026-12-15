@@ -1,0 +1,29 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/marches/:market_id/modifier'
+order: 6000
+description: Market Update
+pathVariables:
+- key: market_id
+  value: '{{market_id}}'
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: market_identity
+    value: '{{market_identity}}'
+  - key: reference
+    value: M-2026-001
+  - key: name
+    value: Marché exemple
+  - key: client
+    value: Client exemple
+  - key: prestataire
+    value: Prestataire exemple
+  - key: amount_ht
+    value: '1000.00'
+  - key: due_on
+    value: '2026-12-31'
+  - key: starts_on
+    value: '2026-01-01'

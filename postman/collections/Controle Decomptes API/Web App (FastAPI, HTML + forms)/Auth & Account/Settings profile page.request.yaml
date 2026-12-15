@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/settings/profile'
+order: 7000
+description: 'Profile settings page (HTML).'

@@ -11,11 +11,11 @@ from uuid import uuid4
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
-from .db import Decompte, DecompteInvoice, PythonJob, SessionLocal, utcnow
-from .files import FileStore
-from .workflow import (
+from .db import Decompte, DecompteInvoice, PythonJob, SessionLocal, lock_market, utcnow
+from .utils.files import FileStore
+from .services.workflow import (
     STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, DocumentControlError, Workflow, WorkflowError,
-    is_current_attempt, transaction,
+    is_current_attempt, transaction, was_withdrawn,
 )
 
 
@@ -61,7 +61,7 @@ def queued_file(db: Session, job: ClaimedJob) -> tuple[str, str, str] | None:
             return None
     else:
         record = db.get(DecompteInvoice, job.record_id)
-        if record is None or record.status != "EN_ATTENTE":
+        if record is None or record.status != "EN_ATTENTE" or was_withdrawn(db, record.decompte_id):
             return None
     return record.file_name, record.file_path, record.sha256
 
@@ -71,6 +71,15 @@ def finish_job(
     error: str | None = None, apply: bool = True,
 ) -> bool:
     with transaction(db):
+        if apply:
+            market = select(Decompte.marche_id)
+            if job.kind == "extract_invoice":
+                market = market.join(DecompteInvoice).where(DecompteInvoice.id == job.record_id)
+            else:
+                market = market.where(Decompte.id == job.record_id)
+            market_id = db.scalar(market)
+            if market_id is None or lock_market(db, market_id) is None:
+                apply = False
         updated = db.execute(update(PythonJob).where(
             PythonJob.id == job.id, PythonJob.status == "running", PythonJob.lease_token == job.token,
         ).values(

@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% from "_board_table.html" import board_table %}
+{% set workbook = selected_profile == 'bordereau' %}
+{% set free_text = selected_profile == 'texte' %}
+{% block title %}Extraction de documents · Contrôle des décomptes{% endblock %}
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1 id="extraction-form-title">Extraction de documents</h1>
+    </div>
+</header>
+
+{% if service_error %}
+<p class="alert" data-tone="danger" role="alert">{{ service_error }}</p>
+{% endif %}
+
+<div class="stack">
+    <section class="panel extraction-form" aria-labelledby="extraction-form-title">
+        <form action="/tests/extraction" method="post" enctype="multipart/form-data" class="panel-body stack"
+              data-pending="Extraction en cours…" data-extraction-form data-board="{{ board_accept }}"
+              data-text="{{ text_accept }}" data-pdf="{{ document_accept }}">
+            {{ ui.token(csrf_token) }}
+            <div class="field">
+                <label for="profile">Type de document</label>
+                <select id="profile" name="profile" class="input" required {{ ui.field_state(validation, 'profile') }}>
+                    {% for key, label in profiles.items() %}
+                    <option value="{{ key }}" {% if key == selected_profile %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                {{ ui.field_error(validation, 'profile') }}
+            </div>
+            {{ ui.input('file', 'Document', validation, values, 'file', true, accept=board_accept if workbook else text_accept if free_text else document_accept) }}
+            <p class="note" id="pdf-format" {% if workbook or free_text %}hidden{% endif %}>{{ document_formats }} · 20 Mio maximum.</p>
+            <p class="note" id="text-formats" {% if not free_text %}hidden{% endif %}>{{ text_formats }} · 20 Mio maximum.</p>
+            <p class="note" id="board-format" {% if not workbook %}hidden{% endif %}>Classeur Excel (.xlsx) · 20 Mio maximum.</p>
+            <div id="strict-ocr" {% if workbook %}hidden{% endif %}>
+                <label class="control-check">
+                    <span>Mode OCR strict</span>
+                    <input type="checkbox" name="glm_only" value="1" {% if glm_only %}checked{% endif %} {% if workbook %}disabled{% endif %}>
+                </label>
+            </div>
+            <div class="action-list">
+                <button type="submit" class="button arrow-action" id="extraction-submit">Extraire les données</button>
+                <span class="note" id="extraction-status" role="status" data-submit-status></span>
+            </div>
+        </form>
+    </section>
+
+    {% if extracted_json is defined %}
+    <section class="panel" aria-labelledby="extraction-result-title">
+        <header class="panel-head">
+            <h2 id="extraction-result-title">
+                {% if invoice_test %}Données de la facture
+                {% elif statement_test %}Données du décompte
+                {% elif board_test %}Données du bordereau
+                {% elif fallback_used %}Transcription de secours
+                {% else %}Données extraites (JSON)
+                {% endif %}
+            </h2>
+            <p class="note wrap">{{ file_name }}</p>
+        </header>
+        <div class="panel-body">
+            {% if invoice_test %}
+            {% include "_invoice_test.html" %}
+            {% elif statement_test %}
+            {% include "_statement_test.html" %}
+            {% elif board_test %}
+            <div class="stack">
+                {% if board_test.lines %}
+                {{ board_table(board_test.lines, 'Prestations extraites du bordereau', total_ht=board_test.get('total_ht')) }}
+                {% else %}
+                <p class="empty">Aucune prestation reconnue dans ce bordereau.</p>
+                {% endif %}
+                {% if board_test.issues or board_test.warnings %}
+                <section aria-label="Points à vérifier">
+                    <h3>Points à vérifier</h3>
+                    <ul class="findings">
+                        {% for issue in board_test.issues %}<li>{{ issue }}</li>{% endfor %}
+                        {% for warning in board_test.warnings %}<li>{{ warning }}</li>{% endfor %}
+                    </ul>
+                </section>
+                {% endif %}
+            </div>
+            {% endif %}
+            {% if invoice_test or statement_test or board_test %}
+            <details>
+                <summary>Données au format JSON</summary>
+            {% endif %}
+            <pre class="json-output" tabindex="0" aria-labelledby="extraction-result-title"><code id="extracted-json">{{ extracted_json }}</code></pre>
+            {% if invoice_test or statement_test or board_test %}</details>{% endif %}
+        </div>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

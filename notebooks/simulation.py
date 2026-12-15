@@ -35,8 +35,8 @@ import json
 import sys
 from io import BytesIO
 
-from app.files import FileStore
-from app.workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, HT_TOLERANCE, WorkflowError, evaluate_invoice
+from app.utils.files import FileStore
+from app.services.workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, HT_TOLERANCE, WorkflowError, evaluate_invoice
 
 message = json.load(sys.stdin.buffer)
 control = DocumentControl(FileStore('/tmp'))

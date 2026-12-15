@@ -1,0 +1,15 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/marches/:market_id/supprimer'
+order: 7000
+description: Delete a market (supprimer). Destructive.
+pathVariables:
+- key: market_id
+  value: '{{market_id}}'
+body:
+  type: urlencoded
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+  - key: market_identity
+    value: '{{market_identity}}'

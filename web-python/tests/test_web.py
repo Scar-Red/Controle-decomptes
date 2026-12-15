@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.auth import hash_password
+from app.services.auth import hash_password
 from app.db import Decompte, Marche, PythonJob, SessionLocal, User, create_schema
 from app.main import create_app
 
@@ -63,7 +63,7 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
 
     client_type = httpx.Client
     monkeypatch.setattr(
-        "app.workflow.httpx.Client",
+        "app.services.workflow.httpx.Client",
         lambda **options: client_type(transport=httpx.MockTransport(read_board), **options),
     )
     with TestClient(create_app(), follow_redirects=False) as client:
@@ -161,20 +161,28 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
             assert len(db.scalars(select(PythonJob)).all()) == 3
             record = records[0]
             url = f"/decomptes/{record.id}"
-            record.lines = [{"code": "A102", "unit": "m3"}]
+            record.lines = [{
+                "code": "A102", "unit": "m3", "family": "Gros œuvre", "subfamily": "Béton", "page": 1,
+                "quantity": "1", "previous_quantity": "0", "month_quantity": "1", "cumulative_quantity": "1",
+                "unit_price": "250", "amount": "250",
+            }]
+            record.totals = [{"page": None, "amount_ht": "250"}, {"page": 1, "amount_ht": "250"}]
             record.status = "BLOQUE"
             record.anomalies = [{
                 "code": "A102", "severity": "BLOCAGE", "rule": "RM-03", "message": "Prix incohérent pour A102.",
                 "evidence": {"line": 1, "page": 1},
             }]
-            record.issues = ["Comparaison de la page avec l’original requise."]
+            record.issues = ["Comparaison de la page avec l’original requise.", {
+                "rule": "RM-07", "severity": "REVUE", "message": "Confirmez la lecture du scan.",
+                "evidence": {"page": 1, "ocr": "GLM-OCR"},
+            }]
             db.commit()
         detail = client.get(url)
         assert detail.status_code == 200
         assert detail.text.count("Prix incohérent pour A102.") == 1
         assert detail.text.count("Comparaison de la page avec l’original requise.") == 1
         assert '<tr data-tone="danger">' in detail.text
-        assert detail.text.count("novembre.pdf") == 1
+        assert "Télécharger novembre.pdf" in detail.text
         original = client.get(f"{url}/original")
         assert original.headers["Cache-Control"] == "private, no-store"
         assert original.content == statement_pdf
@@ -184,23 +192,20 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         assert rejected.status_code == 422
         assert "Sélectionnez un document au format PDF." in rejected.text
         assert client.post(f"{url}/decision", data={"decision": "valider"}).status_code == 403
-        corrected = client.post(f"{url}/lignes", data={
-            "csrf_token": csrf(detail), "line_count": "1", "page_1": "1", "code_1": "A102",
-                "family_1": "Gros œuvre", "subfamily_1": "Béton", "unit_1": "m3",
-                "quantity_1": "1", "previous_quantity_1": "0", "month_quantity_1": "1",
-            "cumulative_quantity_1": "1", "unit_price_1": "250", "amount_1": "250",
-            "declared_total_ht": "250", "page_total_1": "250",
-        })
-        assert corrected.status_code == 303
+        assert f'action="{url}/lignes"' not in detail.text
+        assert client.post(f"{url}/lignes", data={"csrf_token": csrf(detail), "code_1": "AUTRE"}).status_code == 404
+        confirmed = client.post(f"{url}/confirmer-lecture", data={"csrf_token": csrf(detail)})
+        assert confirmed.status_code == 303
         detail = client.get(url)
-        assert "1. Quantité et prix HT du bordereau" in detail.text
-        assert "2. Quantités et montant HT" in detail.text
-        assert "3. Totaux HT et facture" in detail.text
+        assert "Contrôles des lignes" in detail.text
+        assert 'data-column="designation"' in detail.text
+        assert "Totaux HT et facture" in detail.text
+        assert "Empreinte SHA-256" not in detail.text
         assert "Somme des montants HT des lignes" in detail.text
         assert '<th scope="row">Page 1</th>' in detail.text
         assert detail.text.count('<td class="right number">250,00</td>') >= 4
         assert "Gros œuvre" in detail.text and "Béton" in detail.text
-        assert re.search(r'3\. Totaux HT et facture.*id="facture".*Facture du décompte', detail.text, re.DOTALL)
+        assert re.search(r'Totaux HT et facture.*id="facture".*Facture du décompte', detail.text, re.DOTALL)
         assert '<option value="valider"' not in detail.text
 
         assert client.post("/logout", data={"csrf_token": csrf(client.get(url))}).status_code == 303
@@ -216,7 +221,7 @@ def test_web_deposit_creates_jobs_and_preserves_private_access(tmp_path, monkeyp
         assert 'value="bordereau"' in extraction_page.text
         assert 'value="decompte"' not in extraction_page.text and 'value="facture"' not in extraction_page.text
         token = csrf(client.get(market_url))
-        for action in ("lignes", "decision", "extraire", "facture", "facture/verifier"):
+        for action in ("confirmer-lecture", "decision", "extraire", "facture", "facture/verifier"):
             assert client.post(f"{url}/{action}", data={"csrf_token": token, "decision": "valider"}).status_code == 403
         assert client.post("/tests/extraction", data={"csrf_token": token, "profile": "decompte"}).status_code == 403
 

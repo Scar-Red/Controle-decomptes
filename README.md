@@ -90,7 +90,9 @@ Le décompte doit porter les colonnes **Code**, **Unité**, **Quantité du march
 
 1. Pour chaque code, le moteur compare la quantité du marché et le prix unitaire HT déclarés à la quantité contractuelle et au prix unitaire HT de la version applicable du bordereau. Chaque écart déclenche un blocage avec les valeurs observée et attendue. Si un ancien bordereau ne fournit pas la quantité de référence, le moteur affiche une alerte à justifier.
 2. La **Quantité précédente** attendue reprend la **Quantité cumulée** du même code dans la version active du dernier décompte validé du marché avant la période contrôlée. La valeur attendue est zéro si ce décompte n’existe pas ou si le code y est absent. Un cumul manquant ou ambigu entraîne une alerte que le Bureau d’ordre doit justifier avant validation. Le moteur vérifie que la quantité précédente déclarée plus la quantité du mois donne le cumul déclaré. Quand ces deux quantités déclarées sont exactement égales, il passe directement au contrôle du montant HT calculé en multipliant le cumul déclaré par le prix unitaire HT.
-3. La fiche affiche la somme des montants HT des lignes et les totaux déclarés. Le moteur compare la somme au total du décompte et contrôle les sous-totaux identifiés sur chaque page. Si chaque ligne appartient à une page dotée d’un total déclaré, ces totaux peuvent fournir la base HT du décompte. Le Bureau d’ordre confirme ou corrige les données lues à partir de l’original. Pour une facture jointe, le moteur rapproche son HT de celui du décompte et contrôle **TTC = HT + TVA**. Lorsqu’un taux unique est disponible, il multiplie le HT par ce taux divisé par 100 et arrondit la TVA au centime.
+3. La fiche affiche la somme des montants HT des lignes et les totaux déclarés. Le moteur compare la somme au total du décompte et contrôle les sous-totaux identifiés sur chaque page. Si chaque ligne appartient à une page dotée d’un total déclaré, ces totaux peuvent fournir la base HT du décompte. Le Bureau d’ordre peut confirmer la lecture OCR ou déposer une nouvelle version du document. Pour une facture jointe, le moteur rapproche son HT de celui du décompte et contrôle **TTC = HT + TVA**. Lorsqu’un taux unique est disponible, il multiplie le HT par ce taux divisé par 100 et arrondit la TVA au centime.
+
+Le Bureau d’ordre peut supprimer un décompte de ses marchés affectés depuis la liste ou le dossier. La suppression retire les factures et traitements associés. Si un décompte validé servait de référence, les validations ultérieures actives du même marché sont rouvertes pour contrôle.
 
 Les anomalies bloquantes, les écarts de calcul et les lectures incertaines doivent être résolus avant validation. La validation revérifie le décompte de référence dans une transaction. Elle refuse une validation rétroactive si une période ultérieure est déjà validée.
 
@@ -129,6 +131,32 @@ Le service redresse les scans lorsqu’il peut déterminer leur orientation. Les
 Un tiret seul dans une cellule numérique est lu comme zéro. Une valeur négative conserve son signe, et une cellule vide ou illisible reste à vérifier. Les tableaux de bordereau, décompte et facture affichent les valeurs décimales avec deux chiffres après la virgule. Les données utilisées dans les calculs et dans le JSON conservent leur précision.
 
 Le profil **Texte libre** accepte aussi les images fixes JPG, JPEG et PNG jusqu’à 32 mégapixels. Si GLM-OCR dépasse son délai sur une image ou ne peut pas terminer, le test peut afficher une transcription de secours avec **Tesseract**. L’option **Mode OCR strict** utilise exclusivement GLM-OCR pour lire le document. Ce test ne crée aucun dossier.
+
+## Architecture MVC et tests des API
+
+| Couche | Plateforme web | Service documentaire |
+| --- | --- | --- |
+| Modèles | `web-python/app/models/` contient les modèles SQLAlchemy. | `ai-service/app/models/` contient les données des décomptes, bordereaux et factures. |
+| Schémas | `web-python/app/schemas/forms.py` décrit les formulaires dans OpenAPI. | `ai-service/app/schemas/` définit les entrées et sorties Pydantic du contrôle et des extractions. |
+| Accès aux données | `web-python/app/db/database.py` configure les connexions, sessions et schémas SQL. | `ai-service/app/db/model_store.py` gère les poids GLM-OCR. Le traitement OCR n’utilise pas de base SQL. |
+| Vues | `web-python/app/views/` réunit le rendu HTML, les gabarits Jinja et les ressources du navigateur. | Les contrôleurs sérialisent les résultats en JSON selon les schémas de réponse. |
+| Contrôleurs | `web-python/app/controllers/` répartit les routes entre navigation, comptes, marchés, décomptes et aperçu d’extraction. | `ai-service/app/controllers/` distingue les extractions du contrôle contractuel. |
+| Services | `web-python/app/services/` regroupe l’authentification et le traitement des marchés, des décomptes et des factures. Le worker appelle la même logique métier. | `ai-service/app/services/` exécute les contrôles et extractions. La commande `app.glm_ocr` permet d’installer les poids. |
+| Utilitaires | `web-python/app/utils/` rassemble les formulaires HTTP, la gestion des fichiers et les nombres métier. | `ai-service/app/utils/` rassemble la préparation des images et les réponses d’erreur. |
+
+Les deux `main.py` assemblent les routeurs FastAPI. Les services web et documentaire ont chacun leur suite `pytest`. [Article MVC de VerticalServe](https://verticalserve.medium.com/building-a-python-fastapi-crud-api-with-mvc-structure-13ec7636d8f2) · [Guide FastAPI sur `APIRouter`](https://fastapi.tiangolo.com/tutorial/bigger-applications/)
+
+Pour activer les interfaces de test sur une installation Docker locale avec GPU, exécutez depuis la racine du projet. En mode CPU, retirez `-f compose.gpu.yaml`.
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml -f compose.api-test.yaml up -d --build --wait
+```
+
+- **Web** — Connectez-vous avec un compte Direction ou Bureau d’ordre, puis ouvrez [Swagger Web](http://localhost:8000/docs). Les routes métier renvoient des pages HTML, des fichiers ou des redirections `303`. Pour envoyer un `POST` authentifié, utilisez le jeton de la session fourni par [GET /api/csrf](http://localhost:8000/api/csrf).
+- **OCR et contrôles** — [Swagger du service documentaire](http://localhost:8001/docs) expose les tests d’extraction et `POST /check`. Les fichiers se transmettent en `multipart/form-data` et le moteur de contrôle reçoit du JSON.
+- **Postman** — Ouvrez la collection `Controle Decomptes API` et sélectionnez l’environnement `controle-decomptes-local`. Avant le premier `POST /login`, récupérez le champ caché `csrf_token` de `GET /login` dans la même session Postman. Après connexion, actualisez la variable avec `GET /api/csrf`. Récupérez `market_identity` et `statement_identity` dans le formulaire du dossier ciblé avant une suppression. Utilisez des dossiers de test pour les requêtes d’écriture.
+
+### Exécuter les suites automatisées
 
 ```sh
 cd ai-service

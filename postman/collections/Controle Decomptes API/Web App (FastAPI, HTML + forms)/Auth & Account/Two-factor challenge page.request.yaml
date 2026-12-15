@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/two-factor-challenge'
+order: 3000
+description: 'Render the two-factor challenge page (HTML).'

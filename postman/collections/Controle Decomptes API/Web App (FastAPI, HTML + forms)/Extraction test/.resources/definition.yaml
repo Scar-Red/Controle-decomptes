@@ -1,0 +1,4 @@
+$kind: collection
+name: Extraction test
+description: 'Extraction preview page used for testing.'
+order: 4000

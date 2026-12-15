@@ -16,9 +16,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from .auth import hash_password
+from .services.auth import hash_password
 from .db import Marche, MarcheLine, MarcheVersion, SessionLocal, User, create_schema, lock_market, lock_user, utcnow
-from .values import decimal_string, normalize_code
+from .utils.values import decimal_string, normalize_code
 
 
 JSON_LIMIT = 5 * 1024 * 1024

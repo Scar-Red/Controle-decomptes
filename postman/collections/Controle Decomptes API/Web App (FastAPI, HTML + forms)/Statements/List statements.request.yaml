@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/decomptes'
+order: 1000
+description: 'List statements (HTML).'

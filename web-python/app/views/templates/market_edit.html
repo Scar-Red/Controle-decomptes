@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Modifier le marché · Contrôle des décomptes{% endblock %}
+{% block content %}
+{% set value = values or {} %}
+<header class="page-heading">
+    <div><p class="mono muted">{{ market.reference }}</p><h1>Modifier le marché</h1></div>
+</header>
+<form action="/marches/{{ market.id }}/modifier" method="post" class="panel form-panel" data-pending="Enregistrement du marché…">
+    {{ ui.token(csrf_token) }}
+    <input type="hidden" name="market_identity" value="{{ market_identity }}">
+    <section class="panel-body form-section" aria-labelledby="market-identity">
+        <h2 id="market-identity" class="form-section-title">Informations contractuelles</h2>
+        {{ ui.field_error(validation, 'market_identity') }}
+        <div class="fields">
+            {{ ui.input('reference', 'Référence', validation, value, required=true, maxlength=64) }}
+            {{ ui.input('name', 'Intitulé du marché', validation, value, required=true, maxlength=255) }}
+            {{ ui.input('client', 'Client', validation, value, required=true, maxlength=255) }}
+            {{ ui.input('prestataire', 'Prestataire', validation, value, required=true, maxlength=255) }}
+            {% if starts_locked %}
+            <div class="field">
+                <label for="starts_on">Date de démarrage</label>
+                <input class="input" id="starts_on" name="starts_on" type="date" value="{{ market.starts_on or '' }}" readonly
+                    aria-describedby="{{ 'starts_on-error' if validation.get('starts_on') else 'starts-on-locked' }}"
+                    {% if validation.get('starts_on') %}aria-invalid="true"{% endif %}>
+                {% if validation.get('starts_on') %}
+                {{ ui.field_error(validation, 'starts_on') }}
+                {% else %}
+                <p class="note" id="starts-on-locked">Date fixée au premier dépôt de décompte.</p>
+                {% endif %}
+            </div>
+            {% else %}
+            {{ ui.input('starts_on', 'Date de démarrage', validation, value, 'date', true) }}
+            {% endif %}
+            {{ ui.input('due_on', 'Date d’échéance', validation, value, 'date', true) }}
+            {{ ui.input('amount_ht', 'Montant HT du marché', validation, value, required=true, mode='decimal') }}
+        </div>
+    </section>
+    <footer class="panel-foot action-list">
+        <button class="button" type="submit">Enregistrer</button>
+        <a class="button secondary" href="/marches/{{ market.id }}">Annuler</a>
+        <span class="note" role="status" data-submit-status></span>
+    </footer>
+</form>
+{% endblock %}

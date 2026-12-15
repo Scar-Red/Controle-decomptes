@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from app.extraction import extract_totals
+from app.services.extraction import extract_totals
 from app.main import app
 
 
@@ -311,7 +311,7 @@ def test_pdf_reads_footer_totals_outside_the_service_lines():
 
 def test_pdf_without_readable_table_requests_review(monkeypatch, tmp_path):
     monkeypatch.setenv("GLM_OCR_MODEL_DIR", str(tmp_path / "sans-modele"))
-    monkeypatch.setattr("app.pdf_extraction.shutil.which", lambda _: None)
+    monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
     response = client.post("/extract", files={"file": ("decompte.pdf", pdf(native=False))})
     assert response.status_code == 200
     assert response.json()["lines"] == []

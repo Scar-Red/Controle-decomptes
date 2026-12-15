@@ -1,0 +1,21 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/traiter'
+order: 3000
+description: 'Upload and process a statement (multipart): period, file (statement) and invoice. Period format is
+  a placeholder.'
+body:
+  type: formdata
+  content:
+  - key: csrf_token
+    value: '{{csrf_token}}'
+    type: text
+  - key: marche_id
+    value: '{{market_id}}'
+    type: text
+  - key: period_1
+    value: 2026-02
+    type: text
+  - key: decompte_1
+    type: file
+    src: ''
