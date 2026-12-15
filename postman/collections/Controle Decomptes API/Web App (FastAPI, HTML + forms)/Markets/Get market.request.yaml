@@ -1,0 +1,8 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/marches/:market_id'
+order: 4000
+description: 'Market details page (HTML).'
+pathVariables:
+  - key: market_id
+    value: '{{market_id}}'

@@ -1,0 +1,8 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/marches/:market_id/modifier'
+order: 5000
+description: 'Render the edit-market form (HTML).'
+pathVariables:
+  - key: market_id
+    value: '{{market_id}}'

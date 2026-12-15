@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/settings'
+order: 6000
+description: 'Settings landing page (HTML). Requires login.'

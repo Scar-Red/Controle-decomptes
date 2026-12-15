@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/settings/security'
+order: 8000
+description: 'Security settings page (HTML): password and MFA.'

@@ -1,0 +1,8 @@
+$kind: collection
+name: Controle Decomptes API
+description: 'Requests for the Controle Decomptes project: the AI extraction/check service (FastAPI, JSON) and the server-rendered web app (FastAPI, HTML + forms). Use the controle-decomptes-local environment.'
+variables:
+  - key: ai_base_url
+    value: 'http://localhost:8000'
+  - key: web_base_url
+    value: 'http://localhost:8080'

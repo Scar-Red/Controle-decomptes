@@ -1,0 +1,19 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/traiter'
+order: 3000
+description: 'Upload and process a statement (multipart): period, file (statement) and invoice. Period format is a placeholder.'
+body:
+  type: formdata
+  content:
+    - key: period
+      type: text
+      value: '2026-01'
+    - key: file
+      type: file
+      src: ''
+      description: 'Statement document (PDF)'
+    - key: invoice
+      type: file
+      src: ''
+      description: 'Invoice document (PDF)'

@@ -1,0 +1,10 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/mfa/desactiver'
+order: 16000
+description: 'Disable MFA (desactiver). Password field is a placeholder.'
+body:
+  type: urlencoded
+  content:
+    - key: password
+      value: password

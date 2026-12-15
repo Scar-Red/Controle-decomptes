@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/'
+order: 2000
+description: 'Home page (HTML).'

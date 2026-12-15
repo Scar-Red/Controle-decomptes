@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/dashboard'
+order: 3000
+description: 'Dashboard page (HTML). Requires login.'

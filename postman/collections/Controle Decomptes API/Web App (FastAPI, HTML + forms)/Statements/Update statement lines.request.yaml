@@ -1,0 +1,23 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/:statement_id/lignes'
+order: 9000
+description: 'Save edited statement lines. Field names are placeholders (indexed form fields per line).'
+pathVariables:
+  - key: statement_id
+    value: '{{statement_id}}'
+body:
+  type: urlencoded
+  content:
+    - key: lines[0][code]
+      value: A1
+    - key: lines[0][designation]
+      value: Beton
+    - key: lines[0][unit]
+      value: m3
+    - key: lines[0][quantity]
+      value: '10'
+    - key: lines[0][unit_price]
+      value: '100'
+    - key: lines[0][amount]
+      value: '1000'

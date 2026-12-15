@@ -1,0 +1,4 @@
+$kind: collection
+name: Statements
+description: 'Statements (decomptes): upload, processing, review and invoice handling.'
+order: 3000

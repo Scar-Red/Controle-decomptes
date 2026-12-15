@@ -1,0 +1,13 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/marches/:market_id/bureau'
+order: 8000
+description: 'Update the bureau (control office) of a market. Field "bureau" is a placeholder.'
+pathVariables:
+  - key: market_id
+    value: '{{market_id}}'
+body:
+  type: urlencoded
+  content:
+    - key: bureau
+      value: 'Bureau de controle'

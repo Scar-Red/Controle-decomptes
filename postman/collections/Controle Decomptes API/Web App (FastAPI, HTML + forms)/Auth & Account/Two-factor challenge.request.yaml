@@ -1,0 +1,10 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/two-factor-challenge'
+order: 4000
+description: 'Submit the two-factor code. Field name "code" is a placeholder (a recovery code field may also exist).'
+body:
+  type: urlencoded
+  content:
+    - key: code
+      value: '123456'

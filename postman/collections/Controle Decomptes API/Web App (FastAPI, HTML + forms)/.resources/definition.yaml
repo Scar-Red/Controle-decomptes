@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Web App (FastAPI, HTML + forms)'
+description: 'Server-rendered web app. Responses are HTML pages or redirects; POST endpoints accept form data. Form field names are best guesses and may need adjusting.'
+order: 2000

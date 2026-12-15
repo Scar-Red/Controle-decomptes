@@ -1,0 +1,10 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/mfa/confirmer'
+order: 15000
+description: 'Confirm MFA setup with a code from the authenticator app. Field "code" is a placeholder.'
+body:
+  type: urlencoded
+  content:
+    - key: code
+      value: '123456'

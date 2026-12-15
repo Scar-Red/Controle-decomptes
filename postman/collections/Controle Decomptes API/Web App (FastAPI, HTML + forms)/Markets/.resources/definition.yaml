@@ -1,0 +1,4 @@
+$kind: collection
+name: Markets
+description: 'Markets (marches) management and bordereau versions.'
+order: 2000

@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/marches/creer'
+order: 2000
+description: 'Render the create-market form (HTML).'

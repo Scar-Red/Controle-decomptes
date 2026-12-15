@@ -1,0 +1,12 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/tests/extraction'
+order: 2000
+description: 'Upload a file to preview extraction results. Field name "file" is a placeholder.'
+body:
+  type: formdata
+  content:
+    - key: file
+      type: file
+      src: ''
+      description: 'Document to extract (PDF/JPG/PNG)'

@@ -1,0 +1,49 @@
+$kind: http-request
+method: POST
+url: '{{ai_base_url}}/check'
+order: 6000
+description: 'Check statement lines against the contract. previous_statement and totals are optional. Returns {anomalies, status}. Errors: 422.'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "lines": [
+        {
+          "code": "A1",
+          "designation": "Beton",
+          "unit": "m3",
+          "quantity": "10",
+          "previous_quantity": "0",
+          "month_quantity": "10",
+          "cumulative_quantity": "10",
+          "unit_price": "100",
+          "amount": "1000",
+          "page": 1
+        }
+      ],
+      "contract": [
+        {
+          "code": "A1",
+          "unit": "m3",
+          "unit_price": "100",
+          "quantity": "50"
+        }
+      ],
+      "previous_statement": {
+        "source": "decompte-01",
+        "lines": [
+          {
+            "code": "A1",
+            "cumulative_quantity": "0"
+          }
+        ]
+      },
+      "totals": [
+        {
+          "page": 1,
+          "amount_ht": "1000"
+        }
+      ]
+    }
