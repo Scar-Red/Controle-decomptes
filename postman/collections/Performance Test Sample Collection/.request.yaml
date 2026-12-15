@@ -1,0 +1,8 @@
+$kind: http-request
+name: ""
+url: http://127.0.0.1:8000/tests/extraction
+method: POST
+body:
+  type: json
+  content: ""
+order: 1000

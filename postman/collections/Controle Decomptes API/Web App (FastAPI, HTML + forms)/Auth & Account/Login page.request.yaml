@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/login'
+order: 1000
+description: 'Render the login page (HTML).'

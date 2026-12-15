@@ -1,0 +1,18 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/marches'
+order: 3000
+description: 'Create a market with a bordereau upload (multipart). Field names other than "file" are placeholders.'
+body:
+  type: formdata
+  content:
+    - key: name
+      type: text
+      value: 'Marche Exemple'
+    - key: reference
+      type: text
+      value: 'M-2026-001'
+    - key: file
+      type: file
+      src: ''
+      description: 'Bordereau (xlsx)'

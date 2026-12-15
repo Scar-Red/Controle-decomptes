@@ -1,0 +1,19 @@
+$kind: http-request
+method: POST
+url: '{{ai_base_url}}/extract-document?profile=texte&allow_fallback=true'
+order: 2000
+description: 'Extract content from a PDF/JPG/PNG (max 20 MiB). Query profile: texte (default) | facture | decompte. allow_fallback: bool. Errors: 413, 415, 422, 502, 503, 504.'
+queryParams:
+  - key: profile
+    value: texte
+    description: 'texte | facture | decompte (default texte)'
+  - key: allow_fallback
+    value: 'true'
+    description: 'Allow fallback extraction (bool)'
+body:
+  type: formdata
+  content:
+    - key: file
+      type: file
+      src: ''
+      description: 'PDF, JPG or PNG file'

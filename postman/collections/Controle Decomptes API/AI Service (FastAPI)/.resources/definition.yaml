@@ -1,0 +1,4 @@
+$kind: collection
+name: AI Service (FastAPI)
+description: 'JSON API for document extraction and statement checks. Upload limit 20 MiB. Common errors: 413 (too large), 415 (unsupported type), 422 (validation).'
+order: 1000

@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/up'
+order: 1000
+description: 'Web app health check.'

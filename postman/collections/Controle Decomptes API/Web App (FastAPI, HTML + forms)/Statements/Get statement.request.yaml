@@ -1,0 +1,8 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/decomptes/:statement_id'
+order: 4000
+description: 'Statement details page (HTML).'
+pathVariables:
+  - key: statement_id
+    value: '{{statement_id}}'

@@ -1,0 +1,12 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/login'
+order: 2000
+description: 'Submit login form. Field names (email, password) are placeholders; adjust to the actual form.'
+body:
+  type: urlencoded
+  content:
+    - key: email
+      value: user@example.com
+    - key: password
+      value: password

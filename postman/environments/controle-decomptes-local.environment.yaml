@@ -1,0 +1,22 @@
+name: controle-decomptes-local
+values:
+  - key: ai_base_url
+    value: 'http://localhost:8000'
+    enabled: true
+    type: default
+  - key: web_base_url
+    value: 'http://localhost:8080'
+    enabled: true
+    type: default
+  - key: market_id
+    value: '1'
+    enabled: true
+    type: default
+  - key: version_id
+    value: '1'
+    enabled: true
+    type: default
+  - key: statement_id
+    value: '1'
+    enabled: true
+    type: default

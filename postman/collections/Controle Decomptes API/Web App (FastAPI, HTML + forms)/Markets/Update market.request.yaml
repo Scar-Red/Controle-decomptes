@@ -1,0 +1,21 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/marches/:market_id/modifier'
+order: 6000
+description: 'Update a market. Field names are placeholders; a new bordereau file may be optional.'
+pathVariables:
+  - key: market_id
+    value: '{{market_id}}'
+body:
+  type: formdata
+  content:
+    - key: name
+      type: text
+      value: 'Marche Exemple (modifie)'
+    - key: reference
+      type: text
+      value: 'M-2026-001'
+    - key: file
+      type: file
+      src: ''
+      description: 'Optional new bordereau (xlsx)'

@@ -1,0 +1,12 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/profile'
+order: 10000
+description: 'Update profile. Field names (name, email) are placeholders.'
+body:
+  type: urlencoded
+  content:
+    - key: name
+      value: Jane Doe
+    - key: email
+      value: user@example.com

@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{web_base_url}}/settings/appearance'
+order: 9000
+description: 'Appearance settings page (HTML).'

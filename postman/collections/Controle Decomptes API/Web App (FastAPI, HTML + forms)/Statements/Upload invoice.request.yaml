@@ -1,0 +1,15 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/:statement_id/facture'
+order: 12000
+description: 'Attach or replace the invoice of a statement (multipart). Field name "invoice" is a placeholder.'
+pathVariables:
+  - key: statement_id
+    value: '{{statement_id}}'
+body:
+  type: formdata
+  content:
+    - key: invoice
+      type: file
+      src: ''
+      description: 'Invoice document (PDF)'

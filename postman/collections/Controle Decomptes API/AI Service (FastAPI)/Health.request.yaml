@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{ai_base_url}}/health'
+order: 1000
+description: 'Health check of the AI service. Returns JSON status.'

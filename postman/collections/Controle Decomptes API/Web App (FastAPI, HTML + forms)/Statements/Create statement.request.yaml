@@ -1,0 +1,12 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes'
+order: 2000
+description: 'Create a statement for a market. Field names (market_id, period) are placeholders.'
+body:
+  type: urlencoded
+  content:
+    - key: market_id
+      value: '{{market_id}}'
+    - key: period
+      value: '2026-01'

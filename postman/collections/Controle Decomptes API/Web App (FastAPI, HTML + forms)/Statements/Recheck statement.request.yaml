@@ -1,0 +1,8 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/decomptes/:statement_id/recontroler'
+order: 8000
+description: 'Re-run the control checks on the statement (recontroler).'
+pathVariables:
+  - key: statement_id
+    value: '{{statement_id}}'

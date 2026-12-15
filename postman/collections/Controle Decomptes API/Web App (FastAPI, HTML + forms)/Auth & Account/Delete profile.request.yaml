@@ -1,0 +1,10 @@
+$kind: http-request
+method: POST
+url: '{{web_base_url}}/settings/profile/supprimer'
+order: 12000
+description: 'Delete the current account (supprimer). Destructive. Password field is a placeholder.'
+body:
+  type: urlencoded
+  content:
+    - key: password
+      value: password

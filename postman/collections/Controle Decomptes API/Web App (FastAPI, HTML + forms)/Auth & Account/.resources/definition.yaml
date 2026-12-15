@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Auth & Account'
+description: 'Login, two-factor, password reset and account settings pages.'
+order: 1000
