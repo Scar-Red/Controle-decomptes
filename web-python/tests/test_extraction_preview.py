@@ -30,6 +30,7 @@ def preview_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'control.sqlite'}")
     monkeypatch.setenv("STORAGE_ROOT", str(originals))
     monkeypatch.setenv("AI_SERVICE_URL", "http://ai:8001")
+    monkeypatch.setenv("INVOICE_SERVICE_URL", "http://invoice:8002")
     monkeypatch.setattr("app.controllers.accounts.limiter", RateLimit())
     get_engine.cache_clear()
     engine = get_engine()
@@ -72,16 +73,24 @@ def install_transport(monkeypatch, handler):
             "issues": ["Vérifiez la ligne 5."],
             "total_ht": "0.000000",
         }),
-        ("decompte", "/extract-document?profile=decompte&allow_fallback=true", "décompte.pdf", PDF, {
-            "engine": "GLM-OCR", "profile": "decompte", "result": {
-                "lines": [{"code": "A102", "family": "Terrassements", "subfamily": "Fouilles", "designation": "<script>exemple</script>", "unit_price": "250", "month_quantity": "0"}],
-                "issues": [{"severity": "REVUE", "message": "À confirmer"}],
-            },
+        ("decompte", "/internal/extract-statement", "décompte.pdf", PDF, {
+            "lines": [{"code": "A102", "family": "Terrassements", "subfamily": "Fouilles", "designation": "<script>exemple</script>", "unit_price": "250", "month_quantity": "0"}],
+            "issues": [{"severity": "REVUE", "message": "À confirmer"}],
+            "totals": [{"page": 1, "amount_ht": "250.00"}],
+            "records": [{
+                "page": "1", "code": "A102", "family": "Terrassements", "subfamily": "Fouilles",
+                "designation": "<script>exemple</script>", "unit": "", "quantity": "", "previous_quantity": "",
+                "month_quantity": "0.00", "cumulative_quantity": "", "unit_price": "250.00", "amount": "",
+            }],
         }),
-        ("facture", "/extract-document?profile=facture&allow_fallback=true", "facture.pdf", PDF, {
-            "engine": "GLM-OCR", "profile": "facture", "result": {
-                "fields": {"amount_ht": "100.00", "vat_rate": "20", "amount_ttc": "120.00"}, "issues": [],
-            },
+        ("facture", "/internal/extract-invoice", "facture.pdf", PDF, {
+            "fields": {"amount_ht": "100.00", "vat_rate": "20", "amount_ttc": "120.00"}, "issues": [],
+            "items": [{"designation": "Prestation de test", "amount_ht": "100.00"}],
+            "records": [{
+                "code": "BAT12", "Num_Facture": "F01", "Date_Facture": "02/01/2025",
+                "Montant_HT": "100.00", "Montant_TVA": "", "Montant_TTC": "120.00",
+                "Client": "Client de test", "Fournisseur": "Fournisseur de test", "Prestation": "Prestation de test",
+            }],
         }),
         ("texte", "/extract-document?profile=texte", "document.pdf", PDF, {
             "engine": "GLM-OCR", "profile": "texte",
@@ -91,7 +100,8 @@ def install_transport(monkeypatch, handler):
 )
 def test_displays_ai_service_json_without_saving_original(preview_client, monkeypatch, profile, endpoint, name, file, payload):
     def extract(request):
-        assert str(request.url) == f"http://ai:8001{endpoint}"
+        base_url = "http://invoice:8002" if profile in ("facture", "decompte") else "http://ai:8001"
+        assert str(request.url) == base_url + endpoint
         assert request.method == "POST"
         assert file in request.read()
         return httpx.Response(200, json=payload)
@@ -106,7 +116,7 @@ def test_displays_ai_service_json_without_saving_original(preview_client, monkey
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "private, no-store"
     raw_json = re.search(r'<code id="extracted-json">(.*?)</code>', response.text, re.DOTALL)[1]
-    assert json.loads(html.unescape(raw_json)) == payload
+    assert json.loads(html.unescape(raw_json)) == (payload["records"] if profile in ("facture", "decompte") else payload)
     assert "<script>" not in raw_json
     assert name in response.text
     if profile == "bordereau":
@@ -120,9 +130,11 @@ def test_displays_ai_service_json_without_saving_original(preview_client, monkey
         assert 'accept=".pdf"' in response.text
         assert "Prestations extraites du décompte" in response.text
         assert all(value in response.text for value in ("Terrassements", "Fouilles", ">0,00<", ">250,00<"))
+        assert "Totaux HT extraits" in response.text and "À confirmer" in response.text
     if profile == "facture":
         assert 'accept=".pdf"' in response.text
         assert "Contrôle du TTC" in response.text
+        assert all(value in response.text for value in ("Client de test", "Fournisseur de test", "Prestation de test"))
         assert ">20,00<" in response.text and ">120,00<" in response.text
 
 
@@ -184,6 +196,7 @@ def test_reports_model_timeout_without_marking_the_file_invalid(preview_client, 
     message = "GLM-OCR a dépassé le délai de réponse."
     def model_timeout(request):
         assert "allow_fallback" not in request.url.params
+        assert request.url.params.get("strict_ocr") == "true"
         return httpx.Response(504, json={"detail": message})
 
     install_transport(monkeypatch, model_timeout)

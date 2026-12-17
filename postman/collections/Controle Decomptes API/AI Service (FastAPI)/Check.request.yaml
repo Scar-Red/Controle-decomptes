@@ -2,7 +2,7 @@ $kind: http-request
 method: POST
 url: '{{ai_base_url}}/check'
 order: 6000
-description: 'Check statement lines against the contract. previous_statement and totals are optional. Returns {anomalies, status}. Errors: 422.'
+description: 'Envoyer le corps JSON fourni pour obtenir CONFORME. Renseigner lines et contract pour contrôler un autre décompte. previous_statement et totals sont facultatifs. Utiliser un point comme séparateur décimal.'
 headers:
   Content-Type: application/json
 body:
@@ -12,14 +12,14 @@ body:
       "lines": [
         {
           "code": "A1",
-          "designation": "Beton",
+          "designation": "Béton",
           "unit": "m3",
-          "quantity": "10",
-          "previous_quantity": "0",
-          "month_quantity": "10",
-          "cumulative_quantity": "10",
-          "unit_price": "100",
-          "amount": "1000",
+          "quantity": "10.00",
+          "previous_quantity": "0.00",
+          "month_quantity": "10.00",
+          "cumulative_quantity": "10.00",
+          "unit_price": "100.00",
+          "amount": "1000.00",
           "page": 1
         }
       ],
@@ -27,8 +27,8 @@ body:
         {
           "code": "A1",
           "unit": "m3",
-          "unit_price": "100",
-          "quantity": "50"
+          "unit_price": "100.00",
+          "quantity": "10.00"
         }
       ],
       "previous_statement": {
@@ -36,14 +36,14 @@ body:
         "lines": [
           {
             "code": "A1",
-            "cumulative_quantity": "0"
+            "cumulative_quantity": "0.00"
           }
         ]
       },
       "totals": [
         {
           "page": 1,
-          "amount_ht": "1000"
+          "amount_ht": "1000.00"
         }
       ]
     }

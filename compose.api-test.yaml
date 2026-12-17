@@ -5,3 +5,6 @@ services:
   ai:
     ports:
       - 127.0.0.1:8001:8001
+  invoice:
+    ports:
+      - 127.0.0.1:8002:8002

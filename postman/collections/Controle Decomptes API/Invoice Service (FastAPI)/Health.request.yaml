@@ -1,0 +1,5 @@
+$kind: http-request
+method: GET
+url: '{{invoice_base_url}}/health'
+order: 1000
+description: 'Vérifier que le microservice de factures répond.'

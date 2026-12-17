@@ -164,7 +164,7 @@ def extract_invoice(
     candidates, details, items = collect_invoice(pages(issues))
     if not force_glm and (
         any(field not in candidates for field in ("amount_ht", "amount_ttc", "vat_amount"))
-        or any(field not in details for field in ("client", "code", "number", "date", "document_type"))
+        or any(field not in details for field in ("client", "supplier", "code", "number", "date", "document_type"))
         or not items
     ):
         recovered_issues = []

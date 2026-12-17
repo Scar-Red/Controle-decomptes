@@ -36,22 +36,23 @@ import sys
 from io import BytesIO
 
 from app.utils.files import FileStore
-from app.services.workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, HT_TOLERANCE, WorkflowError, evaluate_invoice
+from app.services.workflow import (
+    INVOICE_CONTROL_PATH, STATEMENT_CONTROL_PATH, STATEMENT_EXTRACTION_TIMEOUT,
+    DocumentControl, HT_TOLERANCE, WorkflowError, evaluate_invoice,
+)
 
 message = json.load(sys.stdin.buffer)
 control = DocumentControl(FileStore('/tmp'))
 try:
     if message['action'] == 'extraire':
-        route = {'bordereau': '/extract-board', 'decompte': '/extract', 'facture': '/extract-invoice'}
-        prolonged = message.get('ocr_prolonge', False)
+        route = {'bordereau': '/extract-board', 'decompte': STATEMENT_CONTROL_PATH, 'facture': INVOICE_CONTROL_PATH}
+        prolonged = message['type_document'] == 'decompte' and message.get('ocr_prolonge', False)
         result = control.extract_upload(
             message['nom'], BytesIO(base64.b64decode(message['contenu'])),
-            '/extract-document' if prolonged else route[message['type_document']],
-            params={'profile': 'decompte'} if prolonged else None,
+            route[message['type_document']],
+            params={'strict_ocr': 'true'} if prolonged else None,
             timeout=STATEMENT_EXTRACTION_TIMEOUT if prolonged else None,
         )
-        if prolonged:
-            result = result['result']
     elif message['action'] == 'verifier':
         result = control.check(message['lignes'], message['contrat'], message['precedent'], message['totaux'])
     else:

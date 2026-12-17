@@ -5,13 +5,10 @@
             <thead><tr><th scope="col">Champ</th><th scope="col">Valeur lue</th></tr></thead>
             <tbody>
                 {% for field, label in [
-                    ('client', 'Client'), ('project', 'Projet'), ('works_scope', 'Nature des travaux'),
-                    ('client_ice', 'ICE du client'), ('client_address', 'Adresse du client'),
-                    ('document_type', 'Type de facture'), ('code', 'Code'), ('number', 'N° de facture'), ('date', 'Date')
+                    ('Client', 'Client'), ('Fournisseur', 'Fournisseur'), ('code', 'Code'),
+                    ('Num_Facture', 'N° de facture'), ('Date_Facture', 'Date')
                 ] %}
-                {% if field != 'client_address' or invoice_test.details.get(field) %}
-                <tr><th scope="row">{{ label }}</th><td>{{ invoice_test.details.get(field) or 'À confirmer' }}</td></tr>
-                {% endif %}
+                <tr><th scope="row">{{ label }}</th><td>{{ invoice_test.record[field] or 'À confirmer' }}</td></tr>
                 {% endfor %}
             </tbody>
         </table>

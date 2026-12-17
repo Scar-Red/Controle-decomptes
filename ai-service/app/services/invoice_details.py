@@ -7,7 +7,7 @@ from .extraction import DASHES, label, read_amount
 from ..models.invoice import InvoiceItem
 
 
-NUMBER_LABEL = r"(?:n\s*[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture"
+NUMBER_LABEL = r"(?:n\s*[°ºo.�]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture"
 DATE_VALUE = r"(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})"
 IDENTIFIER = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
 CODE_LABEL = r"code(?:\s+(?:du\s+)?march[ée])?"
@@ -16,14 +16,16 @@ IDENTITY_HEADER = re.compile(rf"{CODE_LABEL}\s+{NUMBER_LABEL}\s+{DATE_LABEL}", r
 IDENTITY_VALUES = re.compile(rf"({IDENTIFIER})\s+({IDENTIFIER})\s+({DATE_VALUE})")
 DOCUMENT_TITLE = re.compile(r"facture(?:\s+(?:de\s+)?travaux)?", re.IGNORECASE)
 WORKS_TITLE_END = re.compile(rf"(?:de\s+)?travaux(?:\s+{DATE_VALUE})?", re.IGNORECASE)
-LEADING_CLIENT = re.compile(r"client\s*[:：]\s*(.*)", re.IGNORECASE)
+PARTY_LABEL = r"client|fournisseur|prestataire|vendeur|[ée]metteur|factur[ée]e? par|facture [ée]mise par"
+PARTY = re.compile(rf"({PARTY_LABEL})(?:\s*[:：]\s*|\s+|$)(.*)", re.IGNORECASE)
+PARTY_SPLIT = re.compile(rf"\s+(?=(?:{PARTY_LABEL})\s*[:：])", re.IGNORECASE)
 CLIENT_FIELDS = {
     "projet": "project", "ice": "client_ice", "adresse": "client_address",
     "lot": "works_scope", "naturedestravaux": "works_scope",
 }
 INVOICE_IDENTITY = {
     "code": CODE_LABEL,
-    "number": NUMBER_LABEL,
+    "number": rf"(?:{NUMBER_LABEL}|facture\s+n\s*[°ºo.])",
     "date": DATE_LABEL,
 }
 ITEM_HEADER = re.compile(
@@ -37,6 +39,7 @@ ITEM_AMOUNT = re.compile(
     re.IGNORECASE,
 )
 TOTAL_PREFIXES = ("total", "soustotal", "tva", "restearegl", "resteapayer", "arrete", "netapayer")
+SERVICE_LABEL = re.compile(r"(?:prestation(?:s)?|d[ée]signation(?: des travaux)?)\s*[:：]\s*(.+)", re.IGNORECASE)
 
 
 def printed_date(value: str) -> str | None:
@@ -54,10 +57,17 @@ def invoice_identity(lines: list[str]) -> dict[str, str]:
     result = {}
     in_client = False
     for index, text in enumerate(lines):
-        if client := LEADING_CLIENT.fullmatch(text):
-            in_client = True
-            if client[1]:
-                result.setdefault("client", client[1][:512])
+        if party := PARTY.fullmatch(text):
+            in_client = label(party[1]) == "client"
+            field = "client" if in_client else "supplier"
+            value = party[2].strip()
+            if not value and not in_client and index + 1 < len(lines):
+                candidate = lines[index + 1]
+                if (re.search(r"[A-Za-zÀ-ÿ]", candidate) and not PARTY.fullmatch(candidate)
+                        and not DOCUMENT_TITLE.fullmatch(candidate) and ":" not in candidate):
+                    value = candidate
+            if value:
+                result.setdefault(field, value[:512])
             continue
         if DOCUMENT_TITLE.fullmatch(text):
             result["document_type"] = text
@@ -127,6 +137,8 @@ def invoice_items(lines: list[str]) -> list[InvoiceItem]:
                     items.append(InvoiceItem(designation=designation[:1000], amount_ht=read_amount(amount[1])))
                 except ValidationError:
                     items.append(InvoiceItem(designation=designation[:1000]))
+        elif service := SERVICE_LABEL.fullmatch(text):
+            items.append(InvoiceItem(designation=service[1][:1000]))
     if pending:
         items.append(InvoiceItem(designation=" ".join(pending)[:1000]))
     return items
@@ -134,7 +146,9 @@ def invoice_items(lines: list[str]) -> list[InvoiceItem]:
 
 def invoice_text(rows: list[list[str]]) -> tuple[dict[str, str], list[InvoiceItem]]:
     lines = [" ".join(cell.strip() for cell in row if cell.strip()) for row in rows]
-    populated = join_invoice_headers([line for line in lines if line])
+    populated = join_invoice_headers([
+        part for line in lines if line for part in (PARTY_SPLIT.split(line) if PARTY.fullmatch(line) else [line])
+    ])
     return invoice_identity(populated), invoice_items(populated)
 
 

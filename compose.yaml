@@ -19,6 +19,7 @@ x-python-environment: &python-environment
   DB_TRUST_SERVER_CERTIFICATE: "true"
   STORAGE_ROOT: /app/storage/app/private
   AI_SERVICE_URL: http://ai:8001
+  INVOICE_SERVICE_URL: http://invoice:8002
   AI_SERVICE_TIMEOUT: "240"
 
 services:
@@ -56,10 +57,27 @@ services:
     environment:
       GLM_OCR_MODEL_DIR: /models/glm-ocr
       GLM_OCR_DEVICE: ${GLM_OCR_DEVICE:-auto}
+      INVOICE_SERVICE_URL: http://invoice:8002
     volumes:
       - ${GLM_OCR_HOST_MODEL_DIR:-glm-ocr-model}:/models/glm-ocr
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  invoice:
+    image: controle-decomptes-invoice:local
+    build:
+      context: ./ai-service
+      target: invoice
+    environment:
+      GLM_OCR_SERVICE_URL: http://ai:8001
+    depends_on:
+      ai:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/health', timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -82,6 +100,8 @@ services:
         condition: service_completed_successfully
       ai:
         condition: service_healthy
+      invoice:
+        condition: service_healthy
     volumes:
       - dossier-files:/app/storage/app/private
     ports:
@@ -100,6 +120,8 @@ services:
       migrate:
         condition: service_completed_successfully
       ai:
+        condition: service_healthy
+      invoice:
         condition: service_healthy
     volumes:
       - dossier-files:/app/storage/app/private

@@ -41,6 +41,8 @@ RETRY_STATUSES = {"A_CONTROLER", "EXTRACTION_ECHOUEE"}
 VALIDATABLE_STATUSES = {"CONFORME", "EN_ALERTE"}
 HT_TOLERANCE = Decimal("100")
 INVOICE_FIELDS = ("amount_ht", "vat_rate", "vat_amount", "amount_ttc")
+INVOICE_CONTROL_PATH = "/internal/extract-invoice"
+STATEMENT_CONTROL_PATH = "/internal/extract-statement"
 PERIOD_PATTERN = re.compile(r"[1-9][0-9]{3}-(?:0[1-9]|1[0-2])")
 INVOICE_FAILURE = "La lecture automatique de la facture a échoué. Vérifiez les totaux à partir de l’original."
 logger = logging.getLogger(__name__)
@@ -71,10 +73,11 @@ class DocumentControl:
     def __init__(self, store: FileStore, base_url: str | None = None, extraction_timeout: float | None = None):
         self.store = store
         self.base_url = (base_url or os.environ.get("AI_SERVICE_URL") or "http://127.0.0.1:8001").rstrip("/")
+        self.extraction_url = (os.environ.get("INVOICE_SERVICE_URL") or self.base_url).rstrip("/")
         self.extraction_timeout = extraction_timeout or float(os.environ.get("AI_SERVICE_TIMEOUT") or "240")
 
     def extract(self, name: str, path: str, sha256: str) -> dict:
-        payload = self._extract_file(name, path, sha256, "/extract")
+        payload = self._extract_file(name, path, sha256, STATEMENT_CONTROL_PATH)
         return {
             "lines": self._object_list(payload, "lines"),
             "issues": self._object_list(payload, "issues"),
@@ -82,7 +85,7 @@ class DocumentControl:
         }
 
     def extract_invoice(self, name: str, path: str, sha256: str) -> dict:
-        payload = self._extract_file(name, path, sha256, "/extract-invoice")
+        payload = self._extract_file(name, path, sha256, INVOICE_CONTROL_PATH)
         fields, issues = payload.get("fields"), payload.get("issues")
         if not isinstance(fields, dict) or not isinstance(issues, list) or not all(isinstance(item, str) for item in issues):
             raise DocumentControlError("Le service de contrôle a renvoyé un résultat de facture illisible.")
@@ -96,7 +99,7 @@ class DocumentControl:
         params: dict[str, str] | None = None, timeout: float | None = None,
     ) -> dict:
         default_timeout = self.extraction_timeout
-        if endpoint == "/extract":
+        if endpoint == STATEMENT_CONTROL_PATH:
             default_timeout = max(default_timeout, STATEMENT_EXTRACTION_TIMEOUT)
         return self._post(endpoint, timeout or default_timeout, files={"file": (name, document)}, params=params)
 
@@ -131,9 +134,11 @@ class DocumentControl:
             raise DocumentControlError("Le document original est introuvable.") from error
 
     def _post(self, endpoint: str, timeout: float, **data) -> dict:
+        accounting_endpoint = endpoint in ("/extract-invoice", INVOICE_CONTROL_PATH, STATEMENT_CONTROL_PATH)
+        base_url = self.extraction_url if accounting_endpoint else self.base_url
         try:
             with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(5, timeout)), trust_env=False) as client:
-                response = client.post(self.base_url + endpoint, **data)
+                response = client.post(base_url + endpoint, **data)
                 response.raise_for_status()
                 payload = response.json()
         except httpx.TimeoutException as error:
@@ -142,7 +147,7 @@ class DocumentControl:
             raise DocumentControlError("Le service de contrôle est indisponible.", status_code=503) from error
         except httpx.HTTPStatusError as error:
             status = error.response.status_code
-            if endpoint == "/extract-document" and status in (422, 502, 503, 504):
+            if (accounting_endpoint or endpoint == "/extract-document") and status in (422, 502, 503, 504):
                 try:
                     error_body = error.response.json()
                     detail = error_body.get("detail") if isinstance(error_body, dict) else None

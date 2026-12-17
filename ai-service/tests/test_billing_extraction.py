@@ -4,6 +4,7 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook
 
+from app.controllers.invoices import INVOICE_CONTROL_PATH
 from app.services.billing_extraction import build_invoice, extract_invoice
 from app.services.glm_ocr import output_rows
 from app.services.pdf_extraction import PageRows
@@ -37,7 +38,8 @@ def test_invoice_preserves_fiscal_values_and_counts_xlsx_rate_as_percent():
         ("Net HT", "1 000,00 MAD"), ("Taux de TVA", 0.2), ("Montant TVA", "200,00 DH"),
         ("Total TTC", "1 200,00 DH"),
     ], {"B4": "0.0%"})
-    assert upload("/extract-invoice", content) == {
+    result = upload(INVOICE_CONTROL_PATH, content)
+    assert {key: result[key] for key in ("fields", "issues")} == {
         "fields": {"amount_ht": "1000.00", "vat_rate": "20.0", "vat_amount": "200.00", "amount_ttc": "1200.00"},
         "issues": [],
     }
@@ -48,7 +50,7 @@ def test_invoice_pdf_uses_labels_and_leaves_unprinted_ttc_unknown():
         ("Facture fictive",), ("Total HT :", "1 000,00 DH"),
         ("TVA (20 %)", "200,00 DH"),
     ], positions=(35, 200))
-    result = upload("/extract-invoice", content, "pdf")
+    result = upload(INVOICE_CONTROL_PATH, content, "pdf")
     assert result["fields"] == {
         "amount_ht": "1000.00", "vat_rate": "20", "vat_amount": "200.00", "amount_ttc": None,
     }
@@ -56,7 +58,7 @@ def test_invoice_pdf_uses_labels_and_leaves_unprinted_ttc_unknown():
 
 
 def test_invoice_marks_conflicting_totals_and_rates():
-    result = upload("/extract-invoice", workbook_bytes([
+    result = upload(INVOICE_CONTROL_PATH, workbook_bytes([
         ("Total HT", "1000"), ("Total HT", "2000"),
         ("Taux TVA", "20%"), ("TVA 10%", "10"),
     ]))
@@ -66,11 +68,11 @@ def test_invoice_marks_conflicting_totals_and_rates():
 
 
 def test_invoice_reads_summary_under_column_headers():
-    result = upload("/extract-invoice", workbook_bytes([
+    result = upload(INVOICE_CONTROL_PATH, workbook_bytes([
         ("Total HT", "TVA %", "Montant TVA", "Total TTC"),
         (1000, "20%", 200, 1200),
     ]))
-    assert result == {
+    assert {key: result[key] for key in ("fields", "issues")} == {
         "fields": {"amount_ht": "1000", "vat_rate": "20", "vat_amount": "200", "amount_ttc": "1200"},
         "issues": [],
     }

@@ -1,0 +1,4 @@
+$kind: collection
+name: Invoice Service (FastAPI)
+description: 'Extraction des factures et décomptes PDF sur une route unique et aperçu des données dans Visualization.'
+order: 1500

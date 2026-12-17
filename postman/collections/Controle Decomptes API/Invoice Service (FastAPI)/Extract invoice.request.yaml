@@ -1,0 +1,122 @@
+$kind: http-request
+method: POST
+url: '{{invoice_base_url}}/extract-invoice'
+order: 2000
+description: 'Choisir type_document dans Params. Pour facture ou decompte, joindre le PDF dans file. En mode mixte, joindre la facture dans file puis activer decomptes et sélectionner un à cinq PDF. Ouvrir Visualization après Send.'
+queryParams:
+  - key: type_document
+    value: facture
+    description: facture, decompte ou mixte
+  - key: strict_ocr
+    value: 'false'
+    description: Utiliser exclusivement GLM-OCR
+body:
+  type: formdata
+  content:
+    - key: file
+      type: file
+      src: []
+      description: 'PDF de la facture ou du décompte. En mode mixte, joindre la facture.'
+    - key: decomptes
+      type: file
+      src: []
+      disabled: true
+      description: 'En mode mixte uniquement, joindre un à cinq PDF de décompte.'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Le service a extrait les documents", function () {
+          pm.response.to.have.status(200);
+      });
+
+      if (pm.response.code === 200) {
+          const result = pm.response.json();
+          const mode = pm.request.url.query.get("type_document") || "facture";
+          const invoiceColumns = [
+              ["Code", "code"], ["N° de facture", "Num_Facture"], ["Date", "Date_Facture"],
+              ["Montant HT (DH)", "Montant_HT"], ["Montant TVA (DH)", "Montant_TVA"],
+              ["Montant TTC (DH)", "Montant_TTC"], ["Client", "Client"],
+              ["Fournisseur", "Fournisseur"], ["Prestation", "Prestation"]
+          ];
+          const statementColumns = [
+              ["Page", "page"], ["Code", "code"], ["Famille", "family"], ["Sous-famille", "subfamily"],
+              ["Désignation", "designation"], ["Unité", "unit"],
+              ["Quantité du marché", "quantity", true], ["Quantité précédente", "previous_quantity", true],
+              ["Quantité du mois", "month_quantity", true], ["Quantité cumulée", "cumulative_quantity", true],
+              ["Prix unitaire HT", "unit_price", true], ["Montant HT", "amount", true]
+          ];
+          const invoices = mode === "mixte" ? result.facture : mode === "facture" ? result : [];
+          const statements = mode === "mixte" ? result.decomptes
+              : mode === "decompte" ? [{fichier: "Décompte", lignes: result}] : [];
+          const decimal = /^(?:-?\d+\.\d{2})?$/;
+          function checkFields(record, columns) {
+              pm.expect(record).to.have.keys(columns.map(([, key]) => key));
+              columns.forEach(([, key, numeric]) => {
+                  pm.expect(record[key]).to.be.a("string");
+                  if (numeric) pm.expect(record[key]).to.match(decimal);
+              });
+          }
+          pm.test("La réponse respecte le format du document sélectionné", function () {
+              if (mode === "mixte") {
+                  pm.expect(result).to.have.keys("facture", "decomptes");
+                  pm.expect(statements).to.be.an("array").that.is.not.empty;
+              }
+              if (mode !== "decompte") {
+                  pm.expect(invoices).to.be.an("array").of.length(1);
+                  checkFields(invoices[0], invoiceColumns);
+                  ["Montant_HT", "Montant_TVA", "Montant_TTC"].forEach((key) => {
+                      pm.expect(invoices[0][key]).to.match(decimal);
+                  });
+                  pm.expect(invoices[0].Date_Facture).to.match(/^(?:\d{2}\/\d{2}\/\d{4})?$/);
+              }
+              statements.forEach(({fichier, lignes}) => {
+                  pm.expect(fichier).to.be.a("string");
+                  pm.expect(lignes).to.be.an("array");
+                  lignes.forEach((line) => checkFields(line, statementColumns));
+              });
+          });
+
+          const template = `
+              <style>
+                  body { margin: 20px; color: #242025; background: #f7f5f6; font: 14px system-ui, sans-serif; }
+                  h1 { font-size: 22px; color: #8d1433; }
+                  .scroll { overflow-x: auto; }
+                  table { width: 100%; margin: 18px 0; border-collapse: collapse; background: #fff; }
+                  caption { text-align: left; font-weight: 700; padding-bottom: 8px; }
+                  th, td { padding: 9px 12px; border-bottom: 1px solid #e5dde1; text-align: left; }
+                  thead { background: #efe7eb; }
+                  td { white-space: pre-wrap; overflow-wrap: anywhere; }
+                  .designation { min-width: 16rem; }
+                  .numeric { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+              </style>
+              {{#if invoiceRows}}
+              <table>
+                  <caption>Données de la facture</caption>
+                  <thead><tr><th>Champ</th><th>Valeur lue</th></tr></thead>
+                  <tbody>{{#each invoiceRows}}<tr><th scope="row">{{label}}</th><td>{{value}}</td></tr>{{/each}}</tbody>
+              </table>
+              {{/if}}
+              {{#each statementTables}}
+              <div class="scroll"><table>
+                  <caption>{{fichier}}</caption>
+                  <thead><tr>{{#each ../headers}}<th scope="col">{{this}}</th>{{/each}}</tr></thead>
+                  <tbody>
+                      {{#each rows}}<tr>{{#each this}}<td class="{{className}}">{{value}}</td>{{/each}}</tr>
+                      {{else}}<tr><td colspan="12">Aucune prestation reconnue sur le PDF.</td></tr>{{/each}}
+                  </tbody>
+              </table></div>
+              {{/each}}
+          `;
+          const invoiceRows = invoices.length ? invoiceColumns.map(([label, key]) => ({
+              label, value: invoices[0][key]
+          })) : [];
+          const statementTables = statements.map(({fichier, lignes}) => ({
+              fichier,
+              rows: lignes.map((record) => statementColumns.map(([, key, numeric]) => ({
+                  value: record[key],
+                  className: numeric ? "numeric" : key === "designation" ? "designation" : ""
+              })))
+          }));
+          pm.visualizer.set(template, {invoiceRows, statementTables, headers: statementColumns.map(([label]) => label)});
+      }

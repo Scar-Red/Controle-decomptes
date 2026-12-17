@@ -2,11 +2,11 @@ $kind: http-request
 method: POST
 url: '{{ai_base_url}}/extract-board'
 order: 5000
-description: 'Extract a bordereau (price schedule) from an xlsx file (multipart, max 20 MiB). Errors: 413, 415, 422.'
+description: 'Dans Body > form-data, joindre le bordereau XLSX au champ file de type File. Postman génère l’en-tête multipart. 20 Mio maximum.'
 body:
   type: formdata
   content:
     - key: file
       type: file
-      src: ''
-      description: 'xlsx bordereau'
+      src: []
+      description: 'Bordereau XLSX obligatoire'

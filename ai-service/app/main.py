@@ -1,8 +1,6 @@
 from fastapi import FastAPI
-
-from .controllers import controls, documents
-from .services.extraction import DocumentReadError
-from .utils.responses import unreadable_document
+from .controllers import controls, documents, invoices, ocr
+from .utils.responses import register_document_errors
 
 
 def create_app() -> FastAPI:
@@ -11,10 +9,12 @@ def create_app() -> FastAPI:
         description="Extraction documentaire locale et moteur de contrôle contractuel.",
         version="1.0.0",
     )
-    app.add_exception_handler(DocumentReadError, unreadable_document)
+    register_document_errors(app)
     app.add_api_route("/health", health, tags=["Service"])
     app.include_router(documents.router)
     app.include_router(controls.router)
+    app.include_router(invoices.router, include_in_schema=False)
+    app.include_router(ocr.router)
     return app
 
 

@@ -5,11 +5,14 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
+from app.controllers.invoices import STATEMENT_CONTROL_PATH
+from app.invoice_api import app as invoice_app
 from app.services.extraction import extract_totals
 from app.main import app
 
 
 client = TestClient(app)
+invoice_client = TestClient(invoice_app)
 
 LINE = {
     "code": "A102", "designation": "Travaux", "unit": "m²", "quantity": "45",
@@ -39,10 +42,61 @@ def test_health_and_contract():
     assert client.get("/health").json() == {"status": "ok"}
     schema = client.get("/openapi.json").json()
     assert {"get"} <= schema["paths"]["/health"].keys()
-    assert "multipart/form-data" in schema["paths"]["/extract"]["post"]["requestBody"]["content"]
     assert "application/json" in schema["paths"]["/check"]["post"]["requestBody"]["content"]
     assert set(schema["components"]["schemas"]["BoardLine"]["required"]) == {"code", "quantity", "unit_price"}
     assert "quantity" in schema["components"]["schemas"]["ContractLine"]["properties"]
+
+
+@pytest.mark.parametrize(("api", "route"), [
+    (client, "/extract-board"), (client, "/extract-document"), (invoice_client, "/extract-invoice"),
+])
+def test_upload_contract_exposes_binary_file_and_explains_missing_attachment(api, route):
+    schema = api.get("/openapi.json").json()
+    content = schema["paths"][route]["post"]["requestBody"]["content"]
+    name = content["multipart/form-data"]["schema"]["$ref"].rsplit("/", 1)[-1]
+    form = schema["components"]["schemas"][name]
+    assert form["required"] == ["file"]
+    assert form["properties"]["file"]["format"] == "binary"
+
+    for payload in ({"json": {}}, {"files": {"file": (None, "document.pdf")}}):
+        response = api.post(route, **payload)
+        assert response.status_code == 422
+        error, = response.json()["detail"]
+        assert error["loc"] == ["body", "file"]
+        assert "multipart/form-data" in error["msg"]
+
+
+def test_ocr_validation_lists_allowed_profiles():
+    response = client.post(
+        "/extract-document",
+        params={"profile": "décompte"},
+        files={"file": ("decompte.pdf", pdf(), "application/pdf")},
+    )
+    assert response.status_code == 422
+    error, = response.json()["detail"]
+    assert error["loc"] == ["query", "profile"]
+    assert all(profile in error["msg"] for profile in ("texte", "decompte", "facture"))
+
+
+def test_swagger_check_example_returns_conforme():
+    schema = client.get("/openapi.json").json()
+    content = schema["paths"]["/check"]["post"]["requestBody"]["content"]
+    example = content["application/json"]["examples"]["decompte-conforme"]["value"]
+    response = client.post("/check", json=example)
+    assert response.status_code == 200
+    assert response.json() == {"status": "CONFORME", "anomalies": []}
+
+
+def test_check_validation_identifies_required_fields_and_invalid_decimal():
+    missing = client.post("/check", json={})
+    assert missing.status_code == 422
+    assert [issue["loc"] for issue in missing.json()["detail"]] == [["body", "lines"], ["body", "contract"]]
+
+    invalid = client.post("/check", json={"lines": [{**LINE, "unit_price": "250,00"}], "contract": CONTRACT})
+    assert invalid.status_code == 422
+    error, = invalid.json()["detail"]
+    assert error["loc"] == ["body", "lines", 0, "unit_price"]
+    assert "séparateur décimal" in error["msg"]
 
 
 def test_consistent_statement_and_exact_decimals():
@@ -220,7 +274,7 @@ def spreadsheet(*rows, headings=HEADINGS):
 
 def test_xlsx_reorders_quantities_by_header_and_normalizes_amount():
     headings = (*HEADINGS[:3], HEADINGS[5], HEADINGS[4], HEADINGS[3], *HEADINGS[6:])
-    response = client.post("/extract", params={"legacy_xlsx": "true"}, files={"file": (
+    response = client.post(STATEMENT_CONTROL_PATH, params={"legacy_xlsx": "true"}, files={"file": (
         "decompte.xlsx", spreadsheet(
             ("A102", "Travaux", "m²", 40, 70, "45", 110, "250", "27\u202f500,00"),
             ("TOTAL HT", "", "", "", "", "", "", "", "27\u202f500,00"),
@@ -228,18 +282,21 @@ def test_xlsx_reorders_quantities_by_header_and_normalizes_amount():
         ),
     )})
     assert response.status_code == 200
-    assert response.json() == {
+    result = response.json()
+    assert result.pop("records")[0]["quantity"] == "45.00"
+    assert result == {
         "lines": [{**LINE, "amount": "27500.00"}], "issues": [],
         "totals": [{"page": None, "amount_ht": "27500.00"}],
     }
 
 
 def test_xlsx_formula_without_cached_value_requests_review():
-    response = client.post("/extract", params={"legacy_xlsx": "true"}, files={"file": (
+    response = client.post(STATEMENT_CONTROL_PATH, params={"legacy_xlsx": "true"}, files={"file": (
         "decompte.xlsx", spreadsheet(("A102", "Travaux", "m²", 45, 70, 40, 110, 250, "=G3*H3")),
     )})
     result = response.json()
     assert result["lines"][0]["amount"] is None
+    assert result["records"][0]["amount"] == ""
     assert result["issues"][0]["evidence"] == {"worksheet": "Détail", "row": 3, "line": 1, "fields": ["amount"]}
 
 
@@ -273,10 +330,19 @@ def pdf(native: bool = True, rows=None, positions=(35, 95, 210, 260, 345, 460, 5
     return bytes(result)
 
 
-def test_pdf_extracts_native_text_by_columns():
-    response = client.post("/extract", files={"file": ("decompte.pdf", pdf())})
+@pytest.mark.parametrize(("api", "route"), [
+    (invoice_client, "/extract-invoice?type_document=decompte"),
+    (client, "/extract-document?profile=decompte&allow_fallback=true"),
+])
+def test_pdf_exports_normalized_statement_lines(api, route):
+    row = ("A102", "Travaux", "m²", "45", "-", "11,105", "11,105", "250,555", "2 782,42")
+    response = api.post(route, files={"file": ("decompte.pdf", pdf(rows=[HEADINGS, row]))})
     assert response.status_code == 200
-    assert response.json() == {"lines": [{**LINE, "page": 1}], "issues": []}
+    assert response.json() == [{
+        "page": "1", "code": "A102", "family": "", "subfamily": "", "designation": "Travaux", "unit": "m²",
+        "quantity": "45.00", "previous_quantity": "0.00", "month_quantity": "11.11",
+        "cumulative_quantity": "11.11", "unit_price": "250.56", "amount": "2782.42",
+    }]
 
 
 def test_pdf_reads_market_quantity_and_cumulative_quantity_in_statement_columns():
@@ -285,13 +351,15 @@ def test_pdf_reads_market_quantity_and_cumulative_quantity_in_statement_columns(
         "Quantité précédente", "Quantité du mois", "Quantité cumulée", "Montant DH HT",
     )
     row = ("E1-1", "Terrassements", "m³", "7 325.00", "65.00", "2535.00", "1677.43", "4212.43", "273807.96")
-    response = client.post("/extract", files={"file": ("decompte.pdf", pdf(rows=[headings, row]))})
+    response = invoice_client.post(
+        "/extract-invoice?type_document=decompte", files={"file": ("decompte.pdf", pdf(rows=[headings, row]))},
+    )
     assert response.status_code == 200
-    assert response.json() == {"lines": [{
-        "code": "E1-1", "designation": "Terrassements", "unit": "m³", "quantity": "7325.00",
+    assert response.json() == [{
+        "code": "E1-1", "family": "", "subfamily": "", "designation": "Terrassements", "unit": "m³", "quantity": "7325.00",
         "previous_quantity": "2535.00", "month_quantity": "1677.43", "cumulative_quantity": "4212.43",
-        "unit_price": "65.00", "amount": "273807.96", "page": 1,
-    }], "issues": []}
+        "unit_price": "65.00", "amount": "273807.96", "page": "1",
+    }]
 
 
 def test_pdf_reads_footer_totals_outside_the_service_lines():
@@ -301,9 +369,11 @@ def test_pdf_reads_footer_totals_outside_the_service_lines():
         ("", "", "", "", "", "", "TOTAL GÉNÉRAL HT", "", "27 500,00 DH"),
         ("", "TOTAL TTC", "", "", "", "", "", "", "33 000,00"),
     ]
-    response = client.post("/extract", files={"file": ("decompte.pdf", pdf(rows=rows))})
+    response = client.post(STATEMENT_CONTROL_PATH, files={"file": ("decompte.pdf", pdf(rows=rows))})
     assert response.status_code == 200
-    assert response.json() == {
+    result = response.json()
+    assert len(result.pop("records")) == 1
+    assert result == {
         "lines": [{**LINE, "page": 1}], "issues": [],
         "totals": [{"page": None, "amount_ht": "27500.00"}, {"page": 1, "amount_ht": "27500.00"}],
     }
@@ -312,9 +382,10 @@ def test_pdf_reads_footer_totals_outside_the_service_lines():
 def test_pdf_without_readable_table_requests_review(monkeypatch, tmp_path):
     monkeypatch.setenv("GLM_OCR_MODEL_DIR", str(tmp_path / "sans-modele"))
     monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
-    response = client.post("/extract", files={"file": ("decompte.pdf", pdf(native=False))})
+    response = client.post(STATEMENT_CONTROL_PATH, files={"file": ("decompte.pdf", pdf(native=False))})
     assert response.status_code == 200
     assert response.json()["lines"] == []
+    assert response.json()["records"] == []
     assert response.json()["issues"][0]["severity"] == "REVUE"
 
 
@@ -323,4 +394,5 @@ def test_pdf_without_readable_table_requests_review(monkeypatch, tmp_path):
     ("decompte.xlsx", 415), ("decompte.xls", 415),
 ])
 def test_unreadable_or_unsupported_file(filename, status):
-    assert client.post("/extract", files={"file": (filename, b"not a document")}).status_code == status
+    response = invoice_client.post("/extract-invoice?type_document=decompte", files={"file": (filename, b"not a document")})
+    assert response.status_code == status

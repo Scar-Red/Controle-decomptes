@@ -13,7 +13,10 @@ from ..utils.files import (
 from ..schemas.forms import form_contract
 from ..views.rendering import render
 from ..utils.http import EXTRACTION_PREVIEW_PATH, ActiveUser, Form, field, store_for
-from ..services.workflow import STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, DocumentControlError, evaluate_invoice
+from ..services.workflow import (
+    INVOICE_CONTROL_PATH, STATEMENT_CONTROL_PATH, STATEMENT_EXTRACTION_TIMEOUT, DocumentControl, DocumentControlError,
+    evaluate_invoice,
+)
 
 
 router = APIRouter(tags=["Aperçu de l’extraction"], default_response_class=HTMLResponse)
@@ -23,12 +26,17 @@ PROFILES = {
     "facture": "Facture",
     "bordereau": "Bordereau de prix",
 }
+INVOICE_EXPORT_FIELDS = {
+    "code", "Num_Facture", "Date_Facture", "Montant_HT", "Montant_TVA", "Montant_TTC", "Client", "Fournisseur", "Prestation",
+}
 
 
-def invoice_preview(result: dict) -> dict | None:
-    fields = result.get("fields")
-    if not isinstance(fields, dict):
-        return None
+def invoice_preview(result: dict) -> dict:
+    fields, records = result.get("fields"), result.get("records")
+    if (not isinstance(fields, dict) or not isinstance(records, list) or len(records) != 1
+            or not isinstance(records[0], dict) or records[0].keys() != INVOICE_EXPORT_FIELDS
+            or not all(isinstance(value, str) for value in records[0].values())):
+        raise DocumentControlError("Le résultat de l’extraction de la facture est illisible.", status_code=502)
     _, checked = evaluate_invoice(fields, result.get("issues", []))
     comparisons = []
     for label, field, calculated in (
@@ -42,7 +50,7 @@ def invoice_preview(result: dict) -> dict | None:
             "status": "A_CONTROLER" if delta is None else "BLOQUE" if delta else "CONFORME",
         })
     return {
-        "details": result.get("details") or {}, "items": result.get("items") or [],
+        "record": records[0], "items": result.get("items") or [],
         "fields": checked["fields"], "issues": checked["issues"], "comparisons": comparisons,
     }
 
@@ -99,10 +107,23 @@ def preview_extraction(request: Request, user: ActiveUser, form: Form):
                            for messages in (issues, warnings))):
                 raise DocumentControlError("Le résultat de l’extraction du bordereau est illisible.", status_code=502)
             result = payload
+        elif profile == "facture":
+            payload = document_control.extract_upload(
+                name, upload.file, INVOICE_CONTROL_PATH,
+                params={"strict_ocr": "true"} if glm_only else None,
+                timeout=STATEMENT_EXTRACTION_TIMEOUT if glm_only else None,
+            )
+            invoice_test = invoice_preview(payload)
+        elif profile == "decompte":
+            payload = document_control.extract_upload(
+                name, upload.file, STATEMENT_CONTROL_PATH, params={"strict_ocr": "true"} if glm_only else None,
+            )
+            if not all(isinstance(payload.get(key), list) for key in ("lines", "issues", "records")):
+                raise DocumentControlError("Le résultat de l’extraction du décompte est illisible.", status_code=502)
         else:
             params = {"profile": profile}
             engines = ("GLM-OCR",)
-            if not glm_only and (profile in ("decompte", "facture") or Path(name).suffix in IMAGE_FORMATS):
+            if not glm_only and Path(name).suffix in IMAGE_FORMATS:
                 params["allow_fallback"] = "true"
                 engines += ("Tesseract", "Lecture locale")
             payload = document_control.extract_upload(
@@ -110,7 +131,6 @@ def preview_extraction(request: Request, user: ActiveUser, form: Form):
             )
             if payload.get("engine") not in engines or payload.get("profile") != profile or not isinstance(payload.get("result"), dict):
                 raise DocumentControlError("Le résultat de l’extraction est incomplet ou illisible.", status_code=502)
-            result = payload["result"]
     except FileError as error:
         return preview_page(request, user, profile, status_code=422, errors={"file": str(error)})
     except DocumentControlError as error:
@@ -121,8 +141,9 @@ def preview_extraction(request: Request, user: ActiveUser, form: Form):
     return preview_page(
         request, user, profile, file_name=name,
         glm_only=glm_only and not workbook, fallback_used=payload.get("engine") == "Tesseract",
-        invoice_test=invoice_preview(result) if profile == "facture" else None,
-        statement_test=result if profile == "decompte" and isinstance(result.get("lines"), list) else None,
+        invoice_test=invoice_test if profile == "facture" else None,
+        statement_test=payload if profile == "decompte" else None,
         board_test=result if workbook else None,
-        extracted_json=json.dumps(payload, ensure_ascii=False, indent=2),
+        extracted_json=json.dumps(payload["records"] if profile in ("facture", "decompte") else payload,
+                                  ensure_ascii=False, indent=2),
     )

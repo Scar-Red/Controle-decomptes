@@ -4,7 +4,7 @@ Plateforme interne de contrôle mensuel des décomptes de marchés. La Direction
 
 ## Démarrage local
 
-Docker Desktop doit utiliser des conteneurs Linux x86-64. Docker Compose construit le serveur web et le worker Python, le service documentaire FastAPI et SQL Server 2022. L’interface est rendue par Jinja2. Le serveur Python accède à SQL Server via SQLAlchemy et Microsoft ODBC Driver 18. Le service documentaire exécute GLM-OCR avec Transformers et PyTorch.
+Docker Desktop doit utiliser des conteneurs Linux x86-64. Docker Compose démarre le serveur web, le worker Python, le service documentaire `ai`, le microservice `invoice` et SQL Server 2022. L’interface est rendue par Jinja2. Le serveur Python accède à SQL Server via SQLAlchemy et Microsoft ODBC Driver 18. Le service `ai` exécute GLM-OCR avec Transformers et PyTorch. Le microservice `invoice` convertit les pages des factures et décomptes en images, les transmet à ce moteur partagé, puis extrait les données selon le type de pièce.
 
 Copiez `.env.example` en `.env`. Renseignez `CONTROLE_APP_KEY` avec 32 octets aléatoires encodés en base64 et préfixés par `base64:`. Choisissez deux mots de passe SQL différents et complexes. `CONTROLE_DB_PASSWORD` accepte 16 à 128 caractères alphanumériques ou parmi `_@!#%+=.,-`. Les ports Web et SQL sont configurables dans le même fichier.
 
@@ -153,8 +153,56 @@ docker compose -f compose.yaml -f compose.gpu.yaml -f compose.api-test.yaml up -
 ```
 
 - **Web** — Connectez-vous avec un compte Direction ou Bureau d’ordre, puis ouvrez [Swagger Web](http://localhost:8000/docs). Les routes métier renvoient des pages HTML, des fichiers ou des redirections `303`. Pour envoyer un `POST` authentifié, utilisez le jeton de la session fourni par [GET /api/csrf](http://localhost:8000/api/csrf).
-- **OCR et contrôles** — [Swagger du service documentaire](http://localhost:8001/docs) expose les tests d’extraction et `POST /check`. Les fichiers se transmettent en `multipart/form-data` et le moteur de contrôle reçoit du JSON.
+- **OCR et contrôles** — Ouvrez [Swagger du service documentaire](http://localhost:8001/docs) ou le dossier `AI Service (FastAPI)` dans la collection Postman. Pour extraire un document, sélectionnez un fichier dans le champ `file`. Dans Postman, utilisez **Body → form-data**, type **File**, et laissez Postman générer l’en-tête `Content-Type`.
+- **Factures et décomptes** — Ouvrez [Swagger du microservice](http://localhost:8002/docs) ou le dossier `Invoice Service (FastAPI)` de la collection Postman. L’aperçu web se trouve dans **Extraction de documents**.
 - **Postman** — Ouvrez la collection `Controle Decomptes API` et sélectionnez l’environnement `controle-decomptes-local`. Avant le premier `POST /login`, récupérez le champ caché `csrf_token` de `GET /login` dans la même session Postman. Après connexion, actualisez la variable avec `GET /api/csrf`. Récupérez `market_identity` et `statement_identity` dans le formulaire du dossier ciblé avant une suppression. Utilisez des dossiers de test pour les requêtes d’écriture.
+
+### Requêtes POST du service documentaire
+
+| Route | Corps de la requête |
+| --- | --- |
+| `/extract-invoice` sur le port `8002` | `file` avec la facture ou le décompte. En mode `mixte`, `file` contient la facture et `decomptes` contient un à cinq PDF de décompte. |
+| `/extract-board` | `file` avec le bordereau XLSX |
+| `/extract-document` | `file` avec un PDF, ou un JPG, JPEG ou PNG pour `profile=texte`. `profile` accepte `texte`, `decompte` et `facture`. `allow_fallback` est un booléen facultatif. Ces deux paramètres figurent dans l’URL. |
+| `/check` | JSON avec `lines` et `contract`. `previous_statement` et `totals` sont facultatifs. L’exemple fourni affiche `CONFORME`. |
+
+Les routes d’extraction acceptent des fichiers jusqu’à 20 Mio chacun en `multipart/form-data`. En cas de réponse `422`, consultez `detail` pour identifier la pièce ou le paramètre à corriger.
+
+Pour tester `/check` dans Swagger, utilisez l’exemple JSON fourni ou saisissez les données d’origine avec leur précision complète. Le Bureau d’ordre lance le contrôle depuis le dépôt pour comparer les quantités et prix lus sans l’arrondi de l’export JSON. Le contrôle utilise aussi les totaux HT lus et la référence au décompte précédent lorsqu’elle est disponible.
+
+### Tester les factures et décomptes dans Postman
+
+1. Sélectionnez l’environnement `controle-decomptes-local`, puis **Invoice Service (FastAPI) → Extract invoice**. L’adresse est `POST http://localhost:8002/extract-invoice`.
+2. Dans **Params**, renseignez `type_document` avec l’une des valeurs ci-dessous. Le paramètre facultatif `strict_ocr=true` active la lecture exclusivement avec GLM-OCR.
+3. Dans **Body → form-data**, joignez les fichiers de type **File**, puis cliquez sur **Send**. Ouvrez **Visualization** pour lire les tableaux.
+
+| `type_document` | Champ `file` | Champ `decomptes` | Réponse JSON |
+| --- | --- | --- | --- |
+| `facture` (par défaut) | Facture PDF | | Tableau contenant la fiche de la facture |
+| `decompte` | Décompte PDF | | Tableau des lignes du décompte |
+| `mixte` | Facture PDF | Activer le champ et sélectionner un à cinq décomptes PDF | Objet avec `facture` et `decomptes`. Chaque décompte fournit `fichier` et `lignes`. |
+
+Le lot mixte est limité à 100 Mio et les décomptes sont retournés dans l’ordre du dépôt. Les lignes du décompte utilisent les clés `page`, `code`, `family`, `subfamily`, `designation`, `unit`, `quantity`, `previous_quantity`, `month_quantity`, `cumulative_quantity`, `unit_price` et `amount`. Les quantités et prix ont deux décimales séparées par un point. Un tiret numérique vaut `"0.00"` et un champ absent vaut `""`.
+
+La fiche de facture contient les neuf champs ci-dessous. Les prestations sont affichées dans l’ordre de lecture, séparées par un retour à la ligne.
+
+```json
+[
+  {
+    "code": "RBMVRJTXBYTR1529",
+    "Num_Facture": "FAC-2024-12345",
+    "Date_Facture": "26/06/2024",
+    "Montant_HT": "1500.00",
+    "Montant_TVA": "300.00",
+    "Montant_TTC": "1800.00",
+    "Client": "Client exemple",
+    "Fournisseur": "",
+    "Prestation": "Travaux de béton"
+  }
+]
+```
+
+Vous pouvez vérifier le démarrage du conteneur avec [GET /health](http://localhost:8002/health). Le port hôte `8002` est activé par `compose.api-test.yaml`. Le serveur web et le worker utilisent l’adresse interne `http://invoice:8002`.
 
 ### Exécuter les suites automatisées
 

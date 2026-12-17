@@ -1,8 +1,10 @@
 $kind: collection
 name: Controle Decomptes API
-description: 'Requests for the Controle Decomptes project: the AI extraction/check service (FastAPI, JSON) and the server-rendered web app (FastAPI, HTML + forms). Use the controle-decomptes-local environment.'
+description: 'API documentaire, microservice de factures et application web. Utiliser l’environnement controle-decomptes-local.'
 variables:
   - key: ai_base_url
-    value: 'http://localhost:8000'
+    value: 'http://localhost:8001'
+  - key: invoice_base_url
+    value: 'http://localhost:8002'
   - key: web_base_url
-    value: 'http://localhost:8080'
+    value: 'http://localhost:8000'

@@ -4,6 +4,10 @@ values:
   value: http://localhost:8001
   enabled: true
   type: default
+- key: invoice_base_url
+  value: http://localhost:8002
+  enabled: true
+  type: default
 - key: web_base_url
   value: http://localhost:8000
   enabled: true

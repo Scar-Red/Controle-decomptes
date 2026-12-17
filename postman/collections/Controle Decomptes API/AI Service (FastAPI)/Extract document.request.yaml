@@ -1,19 +1,49 @@
 $kind: http-request
 method: POST
-url: '{{ai_base_url}}/extract-document?profile=texte&allow_fallback=true'
+url: "{{ai_base_url}}/extract-document"
+scripts:
+  - type: afterResponse
+    code: |
+      pm.test("Status code is 200", function () {
+          pm.response.to.have.status(200);
+      });
+
+      pm.test("Response time is reasonable", function () {
+          pm.expect(pm.response.responseTime).to.be.below(100000);
+      });
+
+      pm.test("Response is valid JSON and contains expected fields", function () {
+          const jsonData = pm.response.json();
+          const profile = pm.request.url.query.get("profile");
+          if (profile === "facture") {
+              pm.expect(jsonData).to.be.an("array").of.length(1);
+              pm.expect(jsonData[0]).to.have.property("Num_Facture").that.is.a("string");
+              return;
+          }
+          if (profile === "decompte") {
+              pm.expect(jsonData).to.be.an("array");
+              jsonData.forEach((line) => pm.expect(line).to.have.property("cumulative_quantity").that.is.a("string"));
+              return;
+          }
+          pm.expect(jsonData).to.have.property("engine");
+          pm.expect(jsonData).to.have.property("profile");
+          pm.expect(jsonData).to.have.property("result");
+          pm.expect(jsonData.result).to.have.property("pages");
+      });
+    language: text/javascript
 order: 2000
-description: 'Extract content from a PDF/JPG/PNG (max 20 MiB). Query profile: texte (default) | facture | decompte. allow_fallback: bool. Errors: 413, 415, 422, 502, 503, 504.'
+description: "Dans Body > form-data, joindre un fichier au champ file de type File. Le profil texte accepte PDF, JPG, JPEG et PNG. Les profils facture et decompte exigent un PDF. Postman génère l’en-tête multipart. 20 Mio maximum."
 queryParams:
   - key: profile
     value: texte
-    description: 'texte | facture | decompte (default texte)'
+    description: texte, facture ou decompte
   - key: allow_fallback
-    value: 'true'
-    description: 'Allow fallback extraction (bool)'
+    value: "true"
+    description: Autoriser la lecture de secours
 body:
   type: formdata
   content:
     - key: file
       type: file
-      src: ''
-      description: 'PDF, JPG or PNG file'
+      src: []
+      description: 'Document obligatoire'

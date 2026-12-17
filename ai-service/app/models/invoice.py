@@ -14,6 +14,7 @@ class InvoiceFields(BaseModel):
 
 class InvoiceDetails(BaseModel):
     client: str | None = None
+    supplier: str | None = Field(default=None, exclude_if=lambda value: value is None)
     project: str | None = None
     works_scope: str | None = None
     client_ice: str | None = None

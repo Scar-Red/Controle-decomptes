@@ -29,6 +29,7 @@ from .extraction import (
     statement_rows,
 )
 from .glm_ocr import GLM_HEADER_ALIASES, GlmOcr, GlmOcrError
+from .remote_ocr import RemoteGlmOcr
 from ..schemas.documents import ExtractionResult
 from ..utils.statement_scan import rotate_scan, scan_rotation, table_strips
 
@@ -278,7 +279,7 @@ class ScanOcr:
         else:
             document_seconds, self.page_seconds = GLM_DOCUMENT_SECONDS, GLM_PAGE_SECONDS
         self.glm_deadline = monotonic() + document_seconds
-        self.glm: GlmOcr | None = None
+        self.glm: GlmOcr | RemoteGlmOcr | None = None
         self.checked_model = not use_glm
 
     def read(
@@ -286,7 +287,8 @@ class ScanOcr:
         read_native: Callable[[], list[list[Word]]] | None = None,
     ) -> tuple[int, PageRows, str | None]:
         if not self.checked_model:
-            self.glm = GlmOcr.connect()
+            ocr_url = os.getenv("GLM_OCR_SERVICE_URL")
+            self.glm = RemoteGlmOcr(ocr_url) if ocr_url else GlmOcr.connect()
             self.checked_model = True
         if self.force_glm and self.glm is None:
             raise GlmOcrError("GLM-OCR est indisponible. Vérifiez les poids Hugging Face installés localement.", 503)
@@ -315,7 +317,7 @@ class ScanOcr:
             return page_number, fallback, "Tesseract"
         return page_number, native, None
 
-    def read_glm(self, glm: GlmOcr, image: bytes, seconds: float) -> PageRows:
+    def read_glm(self, glm: GlmOcr | RemoteGlmOcr, image: bytes, seconds: float) -> PageRows:
         parts = table_strips(image) if self.table else [image]
         deadline = monotonic() + seconds
         cells = []

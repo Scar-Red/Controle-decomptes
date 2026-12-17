@@ -450,8 +450,8 @@ def test_original_checksum_is_verified_before_http_upload(tmp_path, monkeypatch)
     legacy = replace(document, name="historique.JPG")
     assert control.extract(legacy.name, legacy.path, legacy.sha256)["lines"] == [LINE]
     assert requests == [
-        ("/extract", document.sha256, None),
+        ("/internal/extract-statement", document.sha256, None),
         ("/extract-board", document.sha256, None),
-        ("/extract", document.sha256, {"legacy_xlsx": "true"}),
-        ("/extract", document.sha256, {"legacy_image": "true"}),
+        ("/internal/extract-statement", document.sha256, {"legacy_xlsx": "true"}),
+        ("/internal/extract-statement", document.sha256, {"legacy_image": "true"}),
     ]

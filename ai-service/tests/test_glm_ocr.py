@@ -123,41 +123,34 @@ def test_transformers_loads_only_local_safetensors(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize(("path", "content", "prompt"), [
+@pytest.mark.parametrize(("profile", "content", "prompt"), [
     (
-        "/extract",
+        "decompte",
         "Code Unit Quantit Quantit prcidente Quantit du mois Quantit cumul Prix unitaire HT Montant HT\n"
         "A102 m3 3 2 1 3 250,00 750,00",
         "Table Recognition:",
     ),
     (
-        "/extract-invoice",
+        "facture",
         "Total HT : 1000,00\nTaux TVA : 20%\nTotal TVA : 200,00\nTotal TTC : 1200,00",
         "Text Recognition:",
     ),
 ])
 @pytest.mark.parametrize("preview", [False, True])
-def test_glm_reads_even_native_pdf_as_image_and_keeps_review(monkeypatch, tmp_path, path, content, prompt, preview):
+def test_glm_reads_even_native_pdf_as_image(monkeypatch, tmp_path, profile, content, prompt, preview):
     sent = fixture_transformers(monkeypatch, tmp_path, content)
     monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
-    profile = {"/extract": "decompte", "/extract-invoice": "facture"}[path]
-    request_path = f"/extract-document?profile={profile}" if preview else path
+    request_path = f"/extract-document?profile={profile}" if preview else f"/extract-invoice?type_document={profile}"
     with TestClient(app) as client:
         response = client.post(request_path, files={"file": ("natif.pdf", pdf())})
     assert response.status_code == 200
     result = response.json()
-    if preview:
-        assert result["engine"] == "GLM-OCR"
-        assert result["profile"] == profile
-        result = result["result"]
     assert sent[1] == prompt
-    if path == "/extract":
-        assert result["lines"][0]["previous_quantity"] == "2"
-        assert result["lines"][0]["cumulative_quantity"] == "3"
-        assert result["issues"][0]["evidence"] == {"page": 1, "ocr": "GLM-OCR"}
+    if profile == "decompte":
+        assert result[0]["previous_quantity"] == "2.00"
+        assert result[0]["cumulative_quantity"] == "3.00"
     else:
-        assert result["fields"]["amount_ttc"] == "1200.00"
-        assert "GLM-OCR" in result["issues"][0]
+        assert result[0]["Montant_TTC"] == "1200.00"
 
 
 def test_pdf_preview_transcribes_native_pdf_with_glm(monkeypatch, tmp_path):
@@ -195,13 +188,13 @@ def test_statement_renders_and_reads_all_pdf_pages_in_order(monkeypatch):
     monkeypatch.setattr("app.services.pdf_extraction.GlmOcr.connect", Model)
     monkeypatch.setattr("app.services.pdf_extraction.shutil.which", lambda _: None)
     with TestClient(app) as client:
-        response = client.post("/extract", files={"file": ("decompte.pdf", output.getvalue())})
+        response = client.post("/extract-invoice?type_document=decompte", files={"file": ("decompte.pdf", output.getvalue())})
     assert response.status_code == 200
-    assert [(line["page"], line["code"]) for line in response.json()["lines"]] == [(1, "A1"), (2, "A2")]
+    assert [(line["page"], line["code"]) for line in response.json()] == [("1", "A1"), ("2", "A2")]
     assert seen == [(255, 255, 255), (0, 0, 0)]
 
 
-@pytest.mark.parametrize("route", ["/extract", "/extract-invoice", "/extract-document?profile=decompte",
+@pytest.mark.parametrize("route", ["/extract-invoice?type_document=decompte", "/extract-invoice", "/extract-document?profile=decompte",
                                   "/extract-document?profile=facture"])
 def test_accounting_extraction_rejects_new_image_uploads(route):
     with TestClient(app) as client:
@@ -243,7 +236,7 @@ def test_invoice_pdf_keeps_time_for_inference_after_model_initialization(monkeyp
     with TestClient(app) as client:
         response = client.post("/extract-invoice", files={"file": ("scan.pdf", scan())})
     assert response.status_code == 200
-    assert response.json()["fields"]["amount_ttc"] == "1200.00"
+    assert response.json()[0]["Montant_TTC"] == "1200.00"
 
 
 @pytest.mark.parametrize("cuda", [False, True])
@@ -287,7 +280,7 @@ def test_unavailable_or_unusable_glm_uses_tesseract(monkeypatch, tmp_path, ready
         [Word("Total TTC 1200,00", 0, 20, 50)],
     ])
     with TestClient(app) as client:
-        result = client.post("/extract-invoice?legacy_image=true", files={"file": ("scan.png", scan("PNG"))}).json()
+        result = client.post("/internal/extract-invoice?legacy_image=true", files={"file": ("scan.png", scan("PNG"))}).json()
     assert len(sent) == (2 if ready else 0)
     assert result["fields"]["amount_ttc"] == "1200.00"
     assert "Tesseract" in result["issues"][0]
@@ -321,13 +314,13 @@ def test_statement_profile_keeps_classifications_and_reads_continuation_pages(mo
     with TestClient(app) as client:
         response = client.post("/extract-document?profile=decompte&allow_fallback=true", files={"file": ("scan.pdf", scan())})
     assert response.status_code == 200
-    result = response.json()["result"]
-    first, continuation, shorter = result["lines"]
-    assert [line["page"] for line in result["lines"]] == [1, 2, 3]
+    result = response.json()
+    first, continuation, shorter = result
+    assert [line["page"] for line in result] == ["1", "2", "3"]
     assert (first["family"], first["subfamily"], first["designation"]) == ("Terrassements", "Fouilles", "Tranchées")
-    assert (first["previous_quantity"], first["amount"]) == ("0", "83638.40")
+    assert (first["previous_quantity"], first["amount"]) == ("0.00", "83638.40")
     assert continuation["month_quantity"] == "-2.50"
-    assert set(shorter).isdisjoint(("family", "subfamily")) and shorter["designation"] is None
+    assert (shorter["family"], shorter["subfamily"], shorter["designation"]) == ("", "", "")
 
 
 def test_dense_scan_is_rotated_and_split_on_rules():
