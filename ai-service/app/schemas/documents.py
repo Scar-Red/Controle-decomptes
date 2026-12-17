@@ -14,13 +14,7 @@ def export_decimal(value: Decimal | None) -> str:
 
 
 class StatementRecord(BaseModel):
-    page: str
     code: str
-    family: str
-    subfamily: str
-    designation: str
-    unit: str
-    quantity: str
     previous_quantity: str
     month_quantity: str
     cumulative_quantity: str
@@ -36,13 +30,7 @@ class ExtractionResult(BaseModel):
     def public_records(self) -> list[StatementRecord]:
         return [
             StatementRecord(
-                page=str(line.page) if line.page is not None else "",
                 code=line.code or "",
-                family=line.family or "",
-                subfamily=line.subfamily or "",
-                designation=line.designation or "",
-                unit=line.unit or "",
-                quantity=export_decimal(line.quantity),
                 previous_quantity=export_decimal(line.previous_quantity),
                 month_quantity=export_decimal(line.month_quantity),
                 cumulative_quantity=export_decimal(line.cumulative_quantity),

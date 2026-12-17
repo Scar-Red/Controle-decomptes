@@ -59,8 +59,7 @@ def test_invoice_container_extracts_all_document_types_using_shared_ocr(monkeypa
                 "Prestation": "Terrassement\nÉvacuation",
             }]
             statement_rows = [{
-                "page": "1", "code": "B10", "family": "", "subfamily": "", "designation": "", "unit": "m²",
-                "quantity": "10.00", "previous_quantity": "0.00", "month_quantity": "2.00",
+                "code": "B10", "previous_quantity": "0.00", "month_quantity": "2.00",
                 "cumulative_quantity": "2.00", "unit_price": "250.00", "amount": "500.00",
             }]
             assert response.json() == {

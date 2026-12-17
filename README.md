@@ -182,7 +182,22 @@ Pour tester `/check` dans Swagger, utilisez l’exemple JSON fourni ou saisissez
 | `decompte` | Décompte PDF | | Tableau des lignes du décompte |
 | `mixte` | Facture PDF | Activer le champ et sélectionner un à cinq décomptes PDF | Objet avec `facture` et `decomptes`. Chaque décompte fournit `fichier` et `lignes`. |
 
-Le lot mixte est limité à 100 Mio et les décomptes sont retournés dans l’ordre du dépôt. Les lignes du décompte utilisent les clés `page`, `code`, `family`, `subfamily`, `designation`, `unit`, `quantity`, `previous_quantity`, `month_quantity`, `cumulative_quantity`, `unit_price` et `amount`. Les quantités et prix ont deux décimales séparées par un point. Un tiret numérique vaut `"0.00"` et un champ absent vaut `""`.
+Le lot mixte est limité à 100 Mio et les décomptes sont retournés dans l’ordre du dépôt. Chaque prestation reconnue produit un objet JSON avec exactement six clés. Les quantités, le prix et le montant HT sont des chaînes à deux décimales séparées par un point. Un tiret numérique vaut `"0.00"` et une valeur absente ou illisible vaut `""`.
+
+```json
+[
+  {
+    "code": "E1-1",
+    "previous_quantity": "2535.00",
+    "month_quantity": "1677.43",
+    "cumulative_quantity": "4212.43",
+    "unit_price": "65.00",
+    "amount": "273807.96"
+  }
+]
+```
+
+Pour un décompte seul, activez la ligne `file` de type **File** et laissez `decomptes` désactivé. Dans **Test Results**, une assertion signale les PDF pour lesquels aucune prestation n’a été reconnue.
 
 La fiche de facture contient les neuf champs ci-dessous. Les prestations sont affichées dans l’ordre de lecture, séparées par un retour à la ligne.
 

@@ -78,8 +78,7 @@ def install_transport(monkeypatch, handler):
             "issues": [{"severity": "REVUE", "message": "À confirmer"}],
             "totals": [{"page": 1, "amount_ht": "250.00"}],
             "records": [{
-                "page": "1", "code": "A102", "family": "Terrassements", "subfamily": "Fouilles",
-                "designation": "<script>exemple</script>", "unit": "", "quantity": "", "previous_quantity": "",
+                "code": "A102", "previous_quantity": "",
                 "month_quantity": "0.00", "cumulative_quantity": "", "unit_price": "250.00", "amount": "",
             }],
         }),

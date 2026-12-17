@@ -283,7 +283,10 @@ def test_xlsx_reorders_quantities_by_header_and_normalizes_amount():
     )})
     assert response.status_code == 200
     result = response.json()
-    assert result.pop("records")[0]["quantity"] == "45.00"
+    assert result.pop("records") == [{
+        "code": "A102", "previous_quantity": "70.00", "month_quantity": "40.00",
+        "cumulative_quantity": "110.00", "unit_price": "250.00", "amount": "27500.00",
+    }]
     assert result == {
         "lines": [{**LINE, "amount": "27500.00"}], "issues": [],
         "totals": [{"page": None, "amount_ht": "27500.00"}],
@@ -336,16 +339,22 @@ def pdf(native: bool = True, rows=None, positions=(35, 95, 210, 260, 345, 460, 5
 ])
 def test_pdf_exports_normalized_statement_lines(api, route):
     row = ("A102", "Travaux", "m²", "45", "-", "11,105", "11,105", "250,555", "2 782,42")
-    response = api.post(route, files={"file": ("decompte.pdf", pdf(rows=[HEADINGS, row]))})
+    incomplete = ("B208", "Finitions", "m²", "10", "2", "", "2", "100", "")
+    response = api.post(route, files={"file": ("decompte.pdf", pdf(rows=[HEADINGS, row, incomplete]))})
     assert response.status_code == 200
-    assert response.json() == [{
-        "page": "1", "code": "A102", "family": "", "subfamily": "", "designation": "Travaux", "unit": "m²",
-        "quantity": "45.00", "previous_quantity": "0.00", "month_quantity": "11.11",
-        "cumulative_quantity": "11.11", "unit_price": "250.56", "amount": "2782.42",
-    }]
+    assert response.json() == [
+        {
+            "code": "A102", "previous_quantity": "0.00", "month_quantity": "11.11",
+            "cumulative_quantity": "11.11", "unit_price": "250.56", "amount": "2782.42",
+        },
+        {
+            "code": "B208", "previous_quantity": "2.00", "month_quantity": "",
+            "cumulative_quantity": "2.00", "unit_price": "100.00", "amount": "",
+        },
+    ]
 
 
-def test_pdf_reads_market_quantity_and_cumulative_quantity_in_statement_columns():
+def test_pdf_reads_cumulative_quantity_and_price_in_reordered_statement_columns():
     headings = (
         "Code", "Désignation", "U", "Qté marché", "PU DH (HT)",
         "Quantité précédente", "Quantité du mois", "Quantité cumulée", "Montant DH HT",
@@ -356,9 +365,9 @@ def test_pdf_reads_market_quantity_and_cumulative_quantity_in_statement_columns(
     )
     assert response.status_code == 200
     assert response.json() == [{
-        "code": "E1-1", "family": "", "subfamily": "", "designation": "Terrassements", "unit": "m³", "quantity": "7325.00",
+        "code": "E1-1",
         "previous_quantity": "2535.00", "month_quantity": "1677.43", "cumulative_quantity": "4212.43",
-        "unit_price": "65.00", "amount": "273807.96", "page": "1",
+        "unit_price": "65.00", "amount": "273807.96",
     }]
 
 

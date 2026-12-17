@@ -120,6 +120,11 @@ def read_accounting_documents(
 ) -> ExtractionOutput:
     """Extraire une facture ou un décompte depuis le champ `file`.
 
+    Pour un décompte, chaque prestation reconnue produit un objet JSON avec son
+    code, les trois quantités, le prix unitaire HT et le montant HT. Les nombres
+    ont deux décimales séparées par un point. Une valeur illisible ou absente
+    est représentée par une chaîne vide.
+
     En mode `mixte`, envoyez la facture dans `file` et les décomptes
     dans des champs `decomptes`. Les résultats sont regroupés par fichier.
     """

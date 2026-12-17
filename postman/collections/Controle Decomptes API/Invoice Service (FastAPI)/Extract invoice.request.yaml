@@ -40,9 +40,7 @@ scripts:
               ["Fournisseur", "Fournisseur"], ["Prestation", "Prestation"]
           ];
           const statementColumns = [
-              ["Page", "page"], ["Code", "code"], ["Famille", "family"], ["Sous-famille", "subfamily"],
-              ["Désignation", "designation"], ["Unité", "unit"],
-              ["Quantité du marché", "quantity", true], ["Quantité précédente", "previous_quantity", true],
+              ["Code", "code"], ["Quantité précédente", "previous_quantity", true],
               ["Quantité du mois", "month_quantity", true], ["Quantité cumulée", "cumulative_quantity", true],
               ["Prix unitaire HT", "unit_price", true], ["Montant HT", "amount", true]
           ];
@@ -76,6 +74,11 @@ scripts:
                   lignes.forEach((line) => checkFields(line, statementColumns));
               });
           });
+          statements.forEach(({fichier, lignes}) => {
+              pm.test(`${fichier} contient des prestations reconnues`, function () {
+                  pm.expect(lignes).to.be.an("array").that.is.not.empty;
+              });
+          });
 
           const template = `
               <style>
@@ -87,7 +90,6 @@ scripts:
                   th, td { padding: 9px 12px; border-bottom: 1px solid #e5dde1; text-align: left; }
                   thead { background: #efe7eb; }
                   td { white-space: pre-wrap; overflow-wrap: anywhere; }
-                  .designation { min-width: 16rem; }
                   .numeric { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
               </style>
               {{#if invoiceRows}}
@@ -103,7 +105,7 @@ scripts:
                   <thead><tr>{{#each ../headers}}<th scope="col">{{this}}</th>{{/each}}</tr></thead>
                   <tbody>
                       {{#each rows}}<tr>{{#each this}}<td class="{{className}}">{{value}}</td>{{/each}}</tr>
-                      {{else}}<tr><td colspan="12">Aucune prestation reconnue sur le PDF.</td></tr>{{/each}}
+                      {{else}}<tr><td colspan="{{../headers.length}}">Aucune prestation reconnue sur le PDF.</td></tr>{{/each}}
                   </tbody>
               </table></div>
               {{/each}}
@@ -115,7 +117,7 @@ scripts:
               fichier,
               rows: lignes.map((record) => statementColumns.map(([, key, numeric]) => ({
                   value: record[key],
-                  className: numeric ? "numeric" : key === "designation" ? "designation" : ""
+                  className: numeric ? "numeric" : ""
               })))
           }));
           pm.visualizer.set(template, {invoiceRows, statementTables, headers: statementColumns.map(([label]) => label)});

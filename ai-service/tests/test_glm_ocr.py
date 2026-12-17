@@ -190,7 +190,7 @@ def test_statement_renders_and_reads_all_pdf_pages_in_order(monkeypatch):
     with TestClient(app) as client:
         response = client.post("/extract-invoice?type_document=decompte", files={"file": ("decompte.pdf", output.getvalue())})
     assert response.status_code == 200
-    assert [(line["page"], line["code"]) for line in response.json()] == [("1", "A1"), ("2", "A2")]
+    assert [line["code"] for line in response.json()] == ["A1", "A2"]
     assert seen == [(255, 255, 255), (0, 0, 0)]
 
 
@@ -294,7 +294,7 @@ def test_merged_cells_preserve_column_positions():
     ) == [["A", "B", ""], ["", "C", "D"]]
 
 
-def test_statement_profile_keeps_classifications_and_reads_continuation_pages(monkeypatch):
+def test_statement_control_keeps_classifications_and_reads_continuation_pages(monkeypatch):
     header = [
         "Code", "Famille", "S.Famille", "Désignation des ouvrages et des prix", "Unité", "Quantité",
         "P.U H.T.V.A", "Quantité précédente", "Quantité du mois", "Quantité cumulée", "Montant H.T.V.A",
@@ -312,15 +312,27 @@ def test_statement_profile_keeps_classifications_and_reads_continuation_pages(mo
 
     monkeypatch.setattr("app.services.pdf_extraction.document_pages", pages)
     with TestClient(app) as client:
-        response = client.post("/extract-document?profile=decompte&allow_fallback=true", files={"file": ("scan.pdf", scan())})
+        response = client.post("/internal/extract-statement", files={"file": ("scan.pdf", scan())})
     assert response.status_code == 200
     result = response.json()
-    first, continuation, shorter = result
-    assert [line["page"] for line in result] == ["1", "2", "3"]
+    first, _, shorter = result["lines"]
+    assert [line["page"] for line in result["lines"]] == [1, 2, 3]
     assert (first["family"], first["subfamily"], first["designation"]) == ("Terrassements", "Fouilles", "Tranchées")
-    assert (first["previous_quantity"], first["amount"]) == ("0.00", "83638.40")
-    assert continuation["month_quantity"] == "-2.50"
-    assert (shorter["family"], shorter["subfamily"], shorter["designation"]) == ("", "", "")
+    assert all(shorter.get(field) is None for field in ("family", "subfamily", "designation"))
+    assert result["records"] == [
+        {
+            "code": "B9-5", "previous_quantity": "0.00", "month_quantity": "1045.48",
+            "cumulative_quantity": "1045.48", "unit_price": "80.00", "amount": "83638.40",
+        },
+        {
+            "code": "B9-6", "previous_quantity": "11.10", "month_quantity": "-2.50",
+            "cumulative_quantity": "8.60", "unit_price": "50.00", "amount": "430.00",
+        },
+        {
+            "code": "B9-5", "previous_quantity": "0.00", "month_quantity": "1045.48",
+            "cumulative_quantity": "1045.48", "unit_price": "80.00", "amount": "83638.40",
+        },
+    ]
 
 
 def test_dense_scan_is_rotated_and_split_on_rules():

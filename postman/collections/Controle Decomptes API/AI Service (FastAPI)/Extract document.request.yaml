@@ -22,7 +22,12 @@ scripts:
           }
           if (profile === "decompte") {
               pm.expect(jsonData).to.be.an("array");
-              jsonData.forEach((line) => pm.expect(line).to.have.property("cumulative_quantity").that.is.a("string"));
+              const amounts = ["previous_quantity", "month_quantity", "cumulative_quantity", "unit_price", "amount"];
+              jsonData.forEach((line) => {
+                  pm.expect(line).to.have.keys(["code", ...amounts]);
+                  pm.expect(line.code).to.be.a("string");
+                  amounts.forEach((key) => pm.expect(line[key]).to.be.a("string").and.to.match(/^(?:-?\d+\.\d{2})?$/));
+              });
               return;
           }
           pm.expect(jsonData).to.have.property("engine");
