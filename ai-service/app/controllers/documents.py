@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
-from .invoices import invoice_result, statement_result
+from .invoices import invoice_result, statement_result, synthesis_result
 from ..services.extraction import extract_board
 from ..services.glm_ocr import GlmOcrError
 from ..services.pdf_extraction import (
@@ -11,7 +11,7 @@ from ..services.pdf_extraction import (
     document_pages, image_fallback_text,
 )
 from ..schemas.documents import (
-    BoardExtraction, DocumentOcrResult, ExtractionProfile, InvoiceRecord, StatementRecord, TextExtraction, TextPage,
+    BoardExtraction, DocumentOcrResult, ExtractionProfile, InvoiceRecord, StatementRecord, SynthesisRecord, TextExtraction, TextPage,
 )
 from ..utils.uploads import DOCUMENT_EXTENSIONS, PDF_EXTENSIONS, UPLOAD_ERRORS, read_upload
 
@@ -29,7 +29,7 @@ BoardUpload = Annotated[UploadFile, File(
 )]
 
 
-@router.post("/extract-document", response_model=DocumentOcrResult | list[InvoiceRecord] | list[StatementRecord], responses={
+@router.post("/extract-document", response_model=DocumentOcrResult | list[InvoiceRecord] | list[StatementRecord] | list[SynthesisRecord], responses={
     **UPLOAD_ERRORS,
     415: {"description": "Format incompatible avec le profil d’extraction"},
     502: {"description": "Réponse GLM-OCR invalide"},
@@ -40,12 +40,14 @@ def read_with_glm(
     file: DocumentUpload,
     profile: Annotated[ExtractionProfile, Query(description="Type de document à lire.")] = "texte",
     allow_fallback: Annotated[bool, Query(description="Autoriser la lecture de secours.")] = False,
-) -> DocumentOcrResult | list[InvoiceRecord] | list[StatementRecord]:
+) -> DocumentOcrResult | list[InvoiceRecord] | list[StatementRecord] | list[SynthesisRecord]:
     content, extension = read_upload(file, DOCUMENT_EXTENSIONS if profile == "texte" else PDF_EXTENSIONS)
     if profile == "facture":
         return invoice_result(content, extension, strict_ocr=not allow_fallback).public_records()
     if profile == "decompte":
         return statement_result(content, extension, strict_ocr=not allow_fallback).public_records()
+    if profile == "synthese":
+        return synthesis_result(content, strict_ocr=not allow_fallback).records
     fallback = allow_fallback and extension in IMAGE_FORMATS
     seconds = GLM_PREVIEW_SECONDS
     if fallback:

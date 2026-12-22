@@ -1,0 +1,53 @@
+$kind: http-request
+method: POST
+url: "{{invoice_base_url}}/extract-invoice"
+order: 3000
+description: Joindre le document de synthèse PDF dans file, puis Send et Visualization.
+queryParams:
+  type_document: synthese
+  strict_ocr: "true"
+body:
+  type: formdata
+  content:
+    - type: file
+      key: file
+      src: []
+      description: Document de synthèse PDF
+scripts:
+  - type: afterResponse
+    code: |
+      pm.test("Le document de synthèse a été extrait", () => {
+          pm.response.to.have.status(200);
+      });
+      if (pm.response.code === 200) {
+          const rows = pm.response.json();
+          const fields = ["object", "percentage", "date roll-up", "previous roll-up", "situation counts"];
+          pm.test("Chaque ligne contient les cinq champs normalisés", () => {
+              pm.expect(rows).to.be.an("array").that.is.not.empty;
+              rows.forEach(row => {
+                  pm.expect(row).to.have.keys(fields);
+                  fields.forEach(key => pm.expect(row[key]).to.be.a("string"));
+                  pm.expect(row.object).not.to.match(/^_+$/);
+                  fields.slice(1).forEach(key => {
+                      if (key !== "percentage" || row[key] !== "CB") {
+                          pm.expect(row[key]).to.match(/^(?:-?\d+\.\d{2})?$/);
+                      }
+                  });
+              });
+          });
+          pm.visualizer.set(`
+              <style>
+                body {font:14px system-ui;color:#242025;background:#f7f5f6}
+                table {width:100%;border-collapse:collapse;background:white}
+                th,td {padding:8px 10px;border-bottom:1px solid #e5dde1;text-align:right}
+                th {background:#efe7eb;white-space:nowrap}
+                th:first-child,td:first-child {text-align:left}
+              </style>
+              <table>
+                <caption>Document de synthèse</caption>
+                <thead><tr><th>Objet</th><th>%</th><th>Cumul à date</th><th>Cumul précédent</th><th>Situation décompte</th></tr></thead>
+                <tbody>{{#each rows}}<tr>{{#each this}}<td>{{this}}</td>{{/each}}</tr>{{/each}}</tbody>
+              </table>
+          `, {rows: rows.map(row => fields.map(key => row[key]))});
+      }
+    language: text/javascript

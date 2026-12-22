@@ -53,7 +53,10 @@ def statement_page(request: Request, db: Session, user: User, record: Decompte, 
         Decompte.marche_id == record.marche_id, Decompte.period == record.period, Decompte.id != record.id,
     ).order_by(Decompte.version.desc())).all()
     lines = [{**line, "row_number": position} for position, line in enumerate(record.lines or [], 1)]
+    previous_statement = workflow.previous_statement_reference(record)
     issues, anomalies = record.issues or [], record.anomalies or []
+    if previous_statement["stale"]:
+        anomalies = [item for item in anomalies if not isinstance(item, dict) or item.get("rule") != "RM-04"]
     line_findings, general_findings = locate_findings(lines, [*anomalies, *issues])
     total_findings = [entry for entry in general_findings if entry.get("rule") == "RM-08"]
     declared_totals = {entry.get("page"): entry.get("amount_ht") for entry in record.totals or ()}
@@ -76,7 +79,6 @@ def statement_page(request: Request, db: Session, user: User, record: Decompte, 
         })
     editable = workflow.can_edit(record)
     can_edit = editable and user.can_review
-    previous_statement = workflow.previous_statement_reference(record)
     invoice_comparison = invoice_statement_comparison(record, invoice)
     withdrawn = any(event.action == "RETRAIT" for event in record.events)
     return render(
@@ -93,10 +95,12 @@ def statement_page(request: Request, db: Session, user: User, record: Decompte, 
         can_recheck=can_edit and bool(lines),
         withdrawn=withdrawn,
         can_review_invoice=can_edit and invoice is not None and invoice.status == "A_CONTROLER",
-        can_retry=editable and user.can_deposit and record.status in RETRY_STATUSES,
-        processing=not withdrawn and (record.status == "EXTRACTION_EN_COURS" or
+        can_retry=editable and user.can_deposit and record.status in RETRY_STATUSES
+        and not previous_statement.get("reading"),
+        processing=not withdrawn and (record.status == "EXTRACTION_EN_COURS" or previous_statement.get("reading") or
                                       (invoice is not None and invoice.status == "EN_ATTENTE")),
-        checked=bool(record.lines) and not issues
+        checked=bool(record.lines) and not issues and not previous_statement.get("pending")
+        and not previous_statement.get("retry") and not previous_statement["stale"]
         and record.status not in {"RECU", "EXTRACTION_EN_COURS", "EXTRACTION_ECHOUEE"}
         and any(event.action == "CONTROLE" for event in record.events),
         **context,

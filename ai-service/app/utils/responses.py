@@ -28,7 +28,7 @@ async def invalid_request(_request: Request, error: RequestValidationError) -> J
         if location == ("body", "file"):
             message = "Joignez un fichier dans le champ « file » en multipart/form-data."
         elif location == ("query", "profile"):
-            message = "Sélectionnez le profil « texte », « decompte » ou « facture » dans l’URL."
+            message = "Sélectionnez le profil « texte », « decompte », « facture » ou « synthese » dans l’URL."
         elif error_type == "json_invalid":
             message = "Le corps de la requête contient un JSON invalide."
         elif location == ("body",):

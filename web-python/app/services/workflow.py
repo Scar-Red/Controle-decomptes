@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 import httpx
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import (
@@ -472,9 +472,14 @@ class Workflow:
         if decision != "valider":
             record.status = "REJETE" if decision == "rejeter" else "A_CORRIGER"
             self._event(record, "REJET" if decision == "rejeter" else "DEMANDE_CORRECTION", user, reason)
+            if decision == "rejeter":
+                self._check_successor(record, reference_removed=True)
             return None
         if record.status not in VALIDATABLE_STATUSES:
             return WorkflowError("Le décompte doit être contrôlé et les erreurs bloquantes corrigées avant validation.")
+        previous = self._previous_statement(record)
+        if previous is not None and previous.status != Decompte.VALIDE:
+            return WorkflowError("Validez le décompte précédent avant de valider cette période.")
         invoice = self.current_invoice(record.id)
         if invoice is None:
             return WorkflowError("Joignez la facture du décompte avant validation.")
@@ -497,6 +502,7 @@ class Workflow:
             predecessor.superseded_at = now
         record.status, record.validated_at = "VALIDE", now
         self._event(record, "VALIDATION", user, reason)
+        self._check_successor(record)
         return None
 
     def can_edit(self, record: Decompte) -> bool:
@@ -525,7 +531,8 @@ class Workflow:
         record.status = "A_CONTROLER"
         self._event(record, "EXTRACTION", details={"lines": record.lines, "issues": record.issues, "totals": record.totals})
         if record.lines:
-            self._run_checks(record)
+            self._check_readings(record)
+            self._check_successor(record)
 
     def store_invoice_extraction(self, invoice_id: int, extraction: dict | None) -> None:
         invoice = self.db.get(DecompteInvoice, invoice_id)
@@ -543,7 +550,47 @@ class Workflow:
             "invoice_id": invoice.id, "status": invoice.status, "results": invoice.results,
         })
 
+    def _check_successor(self, record: Decompte, *, reference_removed: bool = False) -> None:
+        """Only the next period uses this cumulative quantity, regardless of OCR completion order."""
+        following = self.db.scalar(self._history_candidates(record).where(
+            Decompte.period > record.period,
+        ).order_by(Decompte.period, Decompte.version.desc()).limit(1))
+        if (following is None or not following.lines or following.status in FINAL_STATUSES
+                or following.status == Decompte.EXTRACTION_ECHOUEE or not self._is_latest_version(following)):
+            return
+        reference = self.previous_statement_reference(following)
+        if reference_removed and reference.get("id") != record.id:
+            return
+        if reference["known"] and not reference["stale"] and not reference.get("pending"):
+            return
+        previous = self._previous_statement(following)
+        if previous is None or (not reference_removed and previous.id != record.id):
+            return
+        if following.status == Decompte.A_CORRIGER and self.db.scalar(select(DecompteEvent.action).where(
+            DecompteEvent.decompte_id == following.id, DecompteEvent.action.in_(("CONTROLE", "DEMANDE_CORRECTION")),
+        ).order_by(DecompteEvent.id.desc()).limit(1)) == "DEMANDE_CORRECTION":
+            return
+        self._check_readings(following)
+
+    def _check_readings(self, record: Decompte) -> None:
+        try:
+            self._run_checks(record)
+        except DocumentControlError:
+            # Persist OCR independently of the availability of the checks API.
+            record.status, record.anomalies = Decompte.A_CONTROLER, []
+            self._event(record, "CONTROLE_A_RELANCER")
+            logger.warning("Contrôle du décompte %s à relancer.", record.id)
+
     def _run_checks(self, record: Decompte, user: User | None = None) -> None:
+        previous = self._previous_statement(record)
+        reference = None
+        if previous is not None:
+            reference = {"id": previous.id, "period": previous.period, "version": previous.version,
+                         "attempt": previous.extraction_attempt}
+            if not previous.lines or previous.status in (Decompte.EXTRACTION_EN_COURS, Decompte.EXTRACTION_ECHOUEE):
+                record.status, record.anomalies = Decompte.A_CONTROLER, []
+                self._event(record, "CONTROLE_EN_ATTENTE", user, details={"previous_statement": reference})
+                return
         contract = [
             {
                 "code": line.code, "unit": line.unit or None, "unit_price": format(line.unit_price, "f"),
@@ -553,13 +600,16 @@ class Workflow:
                 MarcheLine.marche_version_id == record.marche_version_id,
             ).order_by(MarcheLine.id))
         ]
-        previous = self._previous_statement(record)
         previous_statement = None
         if previous is not None:
             previous_statement = {
                 "source": f"Décompte #{previous.id} · {previous.period} · v{previous.version}",
                 "lines": [
-                    {"code": line["code"], "cumulative_quantity": clean_input_decimal(line.get("cumulative_quantity"))}
+                    {
+                        "code": line["code"],
+                        "cumulative_quantity": clean_input_decimal(line.get("cumulative_quantity")),
+                        "unit_price": clean_input_decimal(line.get("unit_price")),
+                    }
                     for line in previous.lines or ()
                     if isinstance(line, dict) and isinstance(line.get("code"), str) and line["code"].strip()
                 ],
@@ -578,26 +628,48 @@ class Workflow:
             record.status = "CONFORME"
         self._event(record, "CONTROLE", user, details={
             "marche_version_id": record.marche_version_id, "status": record.status, "anomalies": record.anomalies,
-            "totals": record.totals, "previous_statement": (
-                {"id": previous.id, "period": previous.period, "version": previous.version} if previous else None
-            ),
+            "totals": record.totals, "previous_statement": reference,
         })
 
     def previous_statement_reference(self, record: Decompte) -> dict:
-        details = self.db.scalar(select(DecompteEvent.details).where(
-            DecompteEvent.decompte_id == record.id, DecompteEvent.action == "CONTROLE",
-        ).order_by(DecompteEvent.id.desc()).limit(1))
-        if not isinstance(details, dict) or "previous_statement" not in details:
+        event = self.db.execute(select(DecompteEvent.action, DecompteEvent.details).where(
+            DecompteEvent.decompte_id == record.id,
+            DecompteEvent.action.in_(("CONTROLE", "CONTROLE_EN_ATTENTE", "CONTROLE_A_RELANCER")),
+        ).order_by(DecompteEvent.id.desc()).limit(1)).first()
+        if event and event.action == "CONTROLE_A_RELANCER":
+            return {"known": False, "stale": False, "retry": True}
+        if not event or not isinstance(event.details, dict) or "previous_statement" not in event.details:
             return {"known": False, "stale": False}
-        reference = details["previous_statement"] or {}
+        reference = dict(event.details["previous_statement"] or {})
+        attempt = reference.pop("attempt", None)
         current = self._previous_statement(record) if record.status not in FINAL_STATUSES else None
-        stale = record.status not in FINAL_STATUSES and reference.get("id") != (current.id if current else None)
+        stale = record.status not in FINAL_STATUSES and (
+            reference.get("id") != (current.id if current else None)
+            or (current is not None and attempt is not None and attempt != current.extraction_attempt)
+        )
+        if current is not None and current.status != Decompte.VALIDE:
+            reference["provisional"] = True
+        if event.action == "CONTROLE_EN_ATTENTE":
+            reference["pending"] = True
+            if current is not None and not stale:
+                reference["reading"] = current.status == Decompte.EXTRACTION_EN_COURS
+                reference["unreadable"] = not reference["reading"] and not current.lines
         return {**reference, "known": True, "stale": stale}
 
     def _previous_statement(self, record: Decompte) -> Decompte | None:
-        return self.db.scalar(self._active_history(record).where(
+        return self.db.scalar(self._history_candidates(record).where(
             Decompte.period < record.period,
-        ).order_by(Decompte.period.desc(), Decompte.version.desc(), Decompte.id.desc()).limit(1))
+        ).order_by(
+            Decompte.period.desc(), case((Decompte.status == Decompte.VALIDE, 0), else_=1),
+            Decompte.version.desc(),
+        ).limit(1))
+
+    def _history_candidates(self, record: Decompte):
+        return select(Decompte).where(
+            Decompte.marche_id == record.marche_id, Decompte.superseded_at.is_(None),
+            Decompte.status != Decompte.REJETE,
+            ~Decompte.events.any(DecompteEvent.action == "RETRAIT"),
+        ).execution_options(populate_existing=True)
 
     def _active_history(self, record: Decompte):
         return select(Decompte).where(

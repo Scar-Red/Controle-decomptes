@@ -24,7 +24,7 @@ def scan_rotation(image: bytes, executable: str | None, previous: int) -> int:
 
 def png(image: Image.Image) -> bytes:
     buffer = BytesIO()
-    image.save(buffer, format="PNG")
+    image.save(buffer, format="PNG", compress_level=1)
     return buffer.getvalue()
 
 

@@ -14,6 +14,7 @@ from time import monotonic
 import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
+from .checks import normalize_code
 from .extraction import (
     ALIASES,
     NUMERIC_FIELDS,
@@ -29,7 +30,7 @@ from .extraction import (
     statement_rows,
 )
 from .glm_ocr import GLM_HEADER_ALIASES, GlmOcr, GlmOcrError
-from .remote_ocr import RemoteGlmOcr
+from .remote_ocr import RemoteGlmOcr, ocr_batch_size
 from ..schemas.documents import ExtractionResult
 from ..utils.statement_scan import rotate_scan, scan_rotation, table_strips
 
@@ -112,7 +113,7 @@ def render_page(page: pdfium.PdfPage) -> tuple[bytes, float]:
     scale = min(2.5, MAX_RENDER_EDGE / max(width, height))
     with closing(page.render(scale=scale)) as bitmap:
         with bitmap.to_pil() as image:
-            image.save(buffer, format="PNG")
+            image.save(buffer, format="PNG", compress_level=1)
     return buffer.getvalue(), scale
 
 
@@ -211,13 +212,13 @@ def continuation_rows(records: list[list[str]], prior_header: list[str]) -> Iter
     matching_rows = [(number, row) for number, row in enumerate(records, start=1) if len(row) == len(prior_header)]
     if not any(
         sum(read_amount(row[index]) is not None for index in numeric_columns) >= 4
-        and re.fullmatch(r"[\w./-]+", row[code_column].strip()) and any(char.isalnum() for char in row[code_column])
+        and re.fullmatch(r"[\w./-]+", normalize_code(row[code_column])) and any(char.isalnum() for char in row[code_column])
         for _, row in matching_rows
     ):
         return
     for number, row in matching_rows:
         values = {field: row[index] if index is not None else None for field, index in columns.items()}
-        code = row[code_column].strip()
+        code = normalize_code(row[code_column])
         count = sum(read_amount(row[index]) is not None for index in numeric_columns)
         if statement_footer(values) or (count >= 2 and (not code or re.fullmatch(r"[\w./-]+", code))):
             yield number, values
@@ -236,7 +237,7 @@ def normalize_image(content: bytes, extension: str) -> bytes:
             with original.convert("RGBA") as foreground, Image.new("RGB", original.size, "white") as page:
                 page.paste(foreground, mask=foreground.getchannel("A"))
                 output = BytesIO()
-                page.save(output, format="PNG")
+                page.save(output, format="PNG", compress_level=1)
                 return output.getvalue()
     except DocumentReadError:
         raise
@@ -285,6 +286,7 @@ class ScanOcr:
     def read(
         self, page_number: int, image: bytes, scale: float,
         read_native: Callable[[], list[list[Word]]] | None = None,
+        prepared_primary: PageRows | None = None, *, oriented: bool = False,
     ) -> tuple[int, PageRows, str | None]:
         if not self.checked_model:
             ocr_url = os.getenv("GLM_OCR_SERVICE_URL")
@@ -293,16 +295,18 @@ class ScanOcr:
         if self.force_glm and self.glm is None:
             raise GlmOcrError("GLM-OCR est indisponible. Vérifiez les poids Hugging Face installés localement.", 503)
         remaining = min(self.glm_deadline - monotonic(), self.page_seconds) if self.glm else 0
-        if self.force_glm and remaining <= 0:
+        if self.force_glm and remaining <= 0 and prepared_primary is None:
             raise GlmOcrError(f"Le délai OCR du document est dépassé avant la page {page_number}.", 504)
-        if self.table and (remaining > 0 or (self.executable and self.tesseract_budget > 0)):
+        if not oriented and prepared_primary is None and self.table and (
+            remaining > 0 or (self.executable and self.tesseract_budget > 0)
+        ):
             self.rotation = scan_rotation(image, self.orientation_tool, self.rotation)
             image = rotate_scan(image, self.rotation)
         remaining = min(remaining, self.glm_deadline - monotonic())
-        if self.force_glm and remaining <= 0:
+        if self.force_glm and remaining <= 0 and prepared_primary is None:
             raise GlmOcrError(f"Le délai OCR du document est dépassé avant la page {page_number}.", 504)
-        if self.glm is not None and remaining > 0:
-            primary = self.read_glm(self.glm, image, remaining)
+        if prepared_primary is not None or (self.glm is not None and remaining > 0):
+            primary = prepared_primary if prepared_primary is not None else self.read_glm(self.glm, image, remaining)
             if self.force_glm or (primary.cells and self.usable(primary)):
                 return page_number, primary, "GLM-OCR"
         fallback = PageRows()
@@ -319,6 +323,9 @@ class ScanOcr:
 
     def read_glm(self, glm: GlmOcr | RemoteGlmOcr, image: bytes, seconds: float) -> PageRows:
         parts = table_strips(image) if self.table else [image]
+        if isinstance(glm, RemoteGlmOcr) and ocr_batch_size() > 1 and len(parts) > 1:
+            batches = glm.read_many(parts, table=self.table, timeout=seconds, required=self.force_glm)
+            return PageRows(cells=[row for batch in batches for row in batch], incomplete=not all(batches))
         deadline = monotonic() + seconds
         cells = []
         incomplete = False
@@ -338,6 +345,35 @@ class ScanOcr:
             incomplete |= not rows
             cells.extend(rows)
         return PageRows(cells=cells, incomplete=incomplete and len(parts) > 1)
+
+    def prepare_remote_pages(self, pages: list[tuple[bytes, float]]) -> list[tuple[bytes, float, PageRows]]:
+        self.glm = RemoteGlmOcr(os.environ["GLM_OCR_SERVICE_URL"])
+        self.checked_model = True
+        oriented = []
+        images = []
+        for image, scale in pages:
+            if self.table:
+                self.rotation = scan_rotation(image, self.orientation_tool, self.rotation)
+                image = rotate_scan(image, self.rotation)
+            parts = table_strips(image) if self.table else [image]
+            oriented.append((image, scale, len(parts)))
+            images.extend(parts)
+        remaining = min(self.page_seconds, self.glm_deadline - monotonic())
+        if remaining <= 0:
+            if self.force_glm:
+                raise GlmOcrError("Le délai OCR du document est dépassé.", 504)
+            batches = [[] for _ in images]
+        else:
+            batches = self.glm.read_many(images, table=self.table, timeout=remaining, required=self.force_glm)
+        offset = 0
+        result = []
+        for image, scale, count in oriented:
+            children = batches[offset:offset + count]
+            offset += count
+            result.append((image, scale, PageRows(
+                cells=[row for child in children for row in child], incomplete=count > 1 and not all(children),
+            )))
+        return result
 
 
 def document_pages(
@@ -370,15 +406,21 @@ def pdf_pages(
                 page_count = len(document)
             if page_count > MAX_PAGES:
                 raise DocumentReadError(f"Le document PDF dépasse la limite de {MAX_PAGES} pages.")
-            for index in range(page_count):
-                with PDFIUM_LOCK, closing(document[index]) as page:
-                    image, scale = render_page(page)
+            batch_size = ocr_batch_size() if use_glm and os.getenv("GLM_OCR_SERVICE_URL") else 1
+            for start in range(0, page_count, batch_size):
+                images = []
+                for index in range(start, min(start + batch_size, page_count)):
+                    with PDFIUM_LOCK, closing(document[index]) as page:
+                        images.append(render_page(page))
+                prepared = ocr.prepare_remote_pages(images) if len(images) > 1 else [
+                    (image, scale, None) for image, scale in images
+                ]
+                for index, (image, scale, primary) in enumerate(prepared, start=start):
+                    def read_native(page_index=index):
+                        with PDFIUM_LOCK, closing(document[page_index]) as page:
+                            return native_rows(page)
 
-                def read_native(page_index=index):
-                    with PDFIUM_LOCK, closing(document[page_index]) as page:
-                        return native_rows(page)
-
-                yield ocr.read(index + 1, image, scale, read_native if not force_glm and use_glm else None)
+                    yield ocr.read(index + 1, image, scale, read_native if not force_glm and use_glm else None, primary)
         finally:
             with PDFIUM_LOCK:
                 document.close()

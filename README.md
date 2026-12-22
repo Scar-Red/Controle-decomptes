@@ -29,6 +29,26 @@ docker compose -f compose.yaml -f compose.gpu.yaml exec ai python -c "import tor
 
 Le fichier de configuration GPU assigne la carte NVIDIA au service documentaire et sélectionne le périphérique `cuda` pour GLM-OCR.
 
+### GLM-OCR avec vLLM et MTP
+
+Une fois le modèle installé et les services démarrés, attendez la fin des extractions en cours. Dans PowerShell, depuis le dossier qui contient `compose.yaml`, exécutez les commandes suivantes.
+
+```powershell
+.\ocr-gpu.ps1 -Mode mtp
+docker compose -f compose.mtp.yaml ps
+```
+
+Le script prépare les images, libère la VRAM de l’ancien moteur, puis lance `ocr-mtp` dans un projet Compose séparé sur le réseau de l’application. Il vérifie la santé de vLLM et la lecture d’une image de test. En cas d’échec de démarrage ou d’inférence, il rétablit Transformers sur CUDA. L’API conserve ses routes et ses champs JSON. Les PDF restent dans les services locaux.
+
+Le modèle [GLM-OCR](https://github.com/zai-org/GLM-OCR/blob/main/README.md) utilise trois jetons spéculatifs (`VLLM_MTP_TOKENS`), une fenêtre de 8 192 jetons et quatre séquences simultanées au maximum. Le script envoie les pages par deux. Il limite la fraction de VRAM à `VLLM_GPU_MEMORY_UTILIZATION` (0,85 par défaut) et la réduit si nécessaire pour garder 512 Mio libres d’après `nvidia-smi`. Ces valeurs se règlent avant le lancement. [Guide vLLM pour GLM-OCR](https://docs.vllm.ai/projects/recipes/en/stable/GLM/GLM-OCR.html)
+
+La première activation télécharge l’image Docker et peut prendre plusieurs minutes. Après un redémarrage complet de Docker ou une recréation des services, relancez le script pour réactiver MTP. Pour consulter les journaux ou revenir au moteur CUDA classique, utilisez les commandes suivantes.
+
+```powershell
+docker compose -f compose.mtp.yaml logs --tail 60 ocr-mtp
+.\ocr-gpu.ps1 -Mode transformers
+```
+
 ### Mise à niveau d’une installation existante
 
 Terminez les analyses en cours avant de redémarrer la pile. Conservez la clé `CONTROLE_APP_KEY` et les volumes `sqlserver-data` et `dossier-files`. La commande Python d’initialisation complète le schéma de manière additive. Les comptes, habilitations, marchés, versions, pièces privées et décisions existants sont repris. Après le démarrage du nouveau serveur, reconnectez-vous avec votre compte.
@@ -89,10 +109,14 @@ Dans le tableau détaillé, les blocages apparaissent en rouge, les alertes en a
 Le décompte doit porter les colonnes **Code**, **Unité**, **Quantité du marché**, **Quantité précédente**, **Quantité du mois**, **Quantité cumulée**, **Prix unitaire HT** et **Montant HT**. Une colonne Désignation peut les compléter. Les valeurs lues par OCR requièrent une revue humaine. Les fichiers sont limités à 20 Mio, les PDF à 50 pages et les décomptes à 2 000 lignes.
 
 1. Pour chaque code, le moteur compare la quantité du marché et le prix unitaire HT déclarés à la quantité contractuelle et au prix unitaire HT de la version applicable du bordereau. Chaque écart déclenche un blocage avec les valeurs observée et attendue. Si un ancien bordereau ne fournit pas la quantité de référence, le moteur affiche une alerte à justifier.
-2. La **Quantité précédente** attendue reprend la **Quantité cumulée** du même code dans la version active du dernier décompte validé du marché avant la période contrôlée. La valeur attendue est zéro si ce décompte n’existe pas ou si le code y est absent. Un cumul manquant ou ambigu entraîne une alerte que le Bureau d’ordre doit justifier avant validation. Le moteur vérifie que la quantité précédente déclarée plus la quantité du mois donne le cumul déclaré. Quand ces deux quantités déclarées sont exactement égales, il passe directement au contrôle du montant HT calculé en multipliant le cumul déclaré par le prix unitaire HT.
+2. La **quantité précédente** reprend le **cumul du même code** sur la période antérieure la plus proche du même marché. La version validée active a priorité. À défaut, le contrôle utilise provisoirement la dernière version non rejetée de cette période. Le premier décompte commence à zéro. Pour les suivants, un cumul manquant ou ambigu déclenche une alerte sans valeur attendue fictive. Une nouvelle prestation peut débuter à zéro si le décompte précédent contient d’autres codes. Les espaces autour du tiret et les variantes typographiques du tiret sont neutralisés pour comparer les codes. Le moteur compare le cumul déclaré à la quantité précédente plus celle du mois. Si ces deux quantités sont identiques, il passe directement au contrôle du montant HT, produit du cumul par le prix unitaire HT.
 3. La fiche affiche la somme des montants HT des lignes et les totaux déclarés. Le moteur compare la somme au total du décompte et contrôle les sous-totaux identifiés sur chaque page. Si chaque ligne appartient à une page dotée d’un total déclaré, ces totaux peuvent fournir la base HT du décompte. Le Bureau d’ordre peut confirmer la lecture OCR ou déposer une nouvelle version du document. Pour une facture jointe, le moteur rapproche son HT de celui du décompte et contrôle **TTC = HT + TVA**. Lorsqu’un taux unique est disponible, il multiplie le HT par ce taux divisé par 100 et arrondit la TVA au centime.
 
-Le Bureau d’ordre peut supprimer un décompte de ses marchés affectés depuis la liste ou le dossier. La suppression retire les factures et traitements associés. Si un décompte validé servait de référence, les validations ultérieures actives du même marché sont rouvertes pour contrôle.
+Si un code apparaît plusieurs fois dans le décompte précédent, le contrôle du report (RM-04) utilise le prix unitaire HT exact lorsque le couple code et prix identifie une seule ligne dans chaque document. Sinon, le cumul reste à confirmer. Le contrôle des codes répétés (RM-02) reste actif.
+
+Pour un dépôt groupé, indiquez un mois distinct par décompte successif. Deux dépôts du même mois sont des versions de la même période. Le worker traite deux documents en parallèle par défaut (`CONTROLE_WORKERS`, de 1 à 5). Il enregistre les lignes et les totaux de chaque PDF sous son propre identifiant. Les contrôles du même marché sont synchronisés par un verrou en base. Si DP2 termine avant DP1, son contrôle attend le cumul de DP1 et reprend automatiquement dès que celui-ci est disponible. En cas d’échec de lecture de DP1, relancez son extraction. Si seul le service de contrôle a échoué, **Relancer les contrôles** réutilise les valeurs enregistrées.
+
+Le Bureau d’ordre valide les périodes dans l’ordre chronologique. Il peut supprimer un décompte de ses marchés affectés depuis la liste ou le dossier. La suppression retire les factures et traitements associés. Si un décompte validé servait de référence, les validations ultérieures actives du même marché sont rouvertes pour contrôle.
 
 Les anomalies bloquantes, les écarts de calcul et les lectures incertaines doivent être résolus avant validation. La validation revérifie le décompte de référence dans une transaction. Elle refuse une validation rétroactive si une période ultérieure est déjà validée.
 
@@ -163,7 +187,7 @@ docker compose -f compose.yaml -f compose.gpu.yaml -f compose.api-test.yaml up -
 | --- | --- |
 | `/extract-invoice` sur le port `8002` | `file` avec la facture ou le décompte. En mode `mixte`, `file` contient la facture et `decomptes` contient un à cinq PDF de décompte. |
 | `/extract-board` | `file` avec le bordereau XLSX |
-| `/extract-document` | `file` avec un PDF, ou un JPG, JPEG ou PNG pour `profile=texte`. `profile` accepte `texte`, `decompte` et `facture`. `allow_fallback` est un booléen facultatif. Ces deux paramètres figurent dans l’URL. |
+| `/extract-document` | `file` avec un PDF, ou un JPG, JPEG ou PNG pour `profile=texte`. `profile` accepte `texte`, `decompte`, `facture` et `synthese`. `allow_fallback` est un booléen facultatif. Ces deux paramètres figurent dans l’URL. |
 | `/check` | JSON avec `lines` et `contract`. `previous_statement` et `totals` sont facultatifs. L’exemple fourni affiche `CONFORME`. |
 
 Les routes d’extraction acceptent des fichiers jusqu’à 20 Mio chacun en `multipart/form-data`. En cas de réponse `422`, consultez `detail` pour identifier la pièce ou le paramètre à corriger.
@@ -180,6 +204,7 @@ Pour tester `/check` dans Swagger, utilisez l’exemple JSON fourni ou saisissez
 | --- | --- | --- | --- |
 | `facture` (par défaut) | Facture PDF | | Tableau contenant la fiche de la facture |
 | `decompte` | Décompte PDF | | Tableau des lignes du décompte |
+| `synthese` | Synthèse PDF | | Tableau récapitulatif à cinq champs, avec séparateurs vides |
 | `mixte` | Facture PDF | Activer le champ et sélectionner un à cinq décomptes PDF | Objet avec `facture` et `decomptes`. Chaque décompte fournit `fichier` et `lignes`. |
 
 Le lot mixte est limité à 100 Mio et les décomptes sont retournés dans l’ordre du dépôt. Chaque prestation reconnue produit un objet JSON avec exactement six clés. Les quantités, le prix et le montant HT sont des chaînes à deux décimales séparées par un point. Un tiret numérique vaut `"0.00"` et une valeur absente ou illisible vaut `""`.
@@ -198,6 +223,8 @@ Le lot mixte est limité à 100 Mio et les décomptes sont retournés dans l’o
 ```
 
 Pour un décompte seul, activez la ligne `file` de type **File** et laissez `decomptes` désactivé. Dans **Test Results**, une assertion signale les PDF pour lesquels aucune prestation n’a été reconnue.
+
+Pour une synthèse, ouvrez **Invoice Service (FastAPI) → Extract synthesis** dans Postman. Paramétrez `type_document=synthese`, joignez le PDF au champ `file`, puis consultez JSON ou Visualization. Les champs sont `object`, `percentage`, `date roll-up`, `previous roll-up` et `situation counts`. Chaque ligne physiquement vide dans la grille produit un objet dont les cinq valeurs sont `""`. Les montants négatifs sont conservés, les tirets numériques sont convertis en `"0.00"` et le libellé de garantie `CB` est conservé dans le pourcentage.
 
 La fiche de facture contient les neuf champs ci-dessous. Les prestations sont affichées dans l’ordre de lecture, séparées par un retour à la ligne.
 

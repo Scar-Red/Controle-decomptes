@@ -304,7 +304,8 @@ def verifier_quantites(decompte, precedent, *, premier, nom_precedent):
             reference = {
                 "source": nom_precedent[:250],
                 "lines": [
-                    {"code": ligne["code"], "cumulative_quantity": ligne.get("cumulative_quantity")}
+                    {"code": ligne["code"], "cumulative_quantity": ligne.get("cumulative_quantity"),
+                     "unit_price": ligne.get("unit_price")}
                     for ligne in precedent["lines"] if code_normalise(ligne.get("code"))
                 ],
             }

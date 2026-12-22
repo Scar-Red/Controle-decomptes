@@ -6,7 +6,7 @@ description: 'Choisir type_document dans Params. Pour facture ou decompte, joind
 queryParams:
   - key: type_document
     value: facture
-    description: facture, decompte ou mixte
+    description: facture, decompte, synthese ou mixte
   - key: strict_ocr
     value: 'false'
     description: Utiliser exclusivement GLM-OCR
@@ -44,15 +44,21 @@ scripts:
               ["Quantité du mois", "month_quantity", true], ["Quantité cumulée", "cumulative_quantity", true],
               ["Prix unitaire HT", "unit_price", true], ["Montant HT", "amount", true]
           ];
+          const synthesisColumns = [
+              ["Objet", "object"], ["%", "percentage", true], ["Cumul à date", "date roll-up", true],
+              ["Cumul précédent", "previous roll-up", true], ["Situation décompte", "situation counts", true]
+          ];
+          const tableColumns = mode === "synthese" ? synthesisColumns : statementColumns;
           const invoices = mode === "mixte" ? result.facture : mode === "facture" ? result : [];
           const statements = mode === "mixte" ? result.decomptes
-              : mode === "decompte" ? [{fichier: "Décompte", lignes: result}] : [];
+              : ["decompte", "synthese"].includes(mode) ? [{fichier: mode === "synthese" ? "Synthèse" : "Décompte", lignes: result}] : [];
           const decimal = /^(?:-?\d+\.\d{2})?$/;
           function checkFields(record, columns) {
               pm.expect(record).to.have.keys(columns.map(([, key]) => key));
               columns.forEach(([, key, numeric]) => {
                   pm.expect(record[key]).to.be.a("string");
-                  if (numeric) pm.expect(record[key]).to.match(decimal);
+                  if (numeric && !(key === "percentage" && record[key] === "CB")) pm.expect(record[key]).to.match(decimal);
+                  if (key === "object") pm.expect(record[key]).not.to.match(/^_+$/);
               });
           }
           pm.test("La réponse respecte le format du document sélectionné", function () {
@@ -60,7 +66,7 @@ scripts:
                   pm.expect(result).to.have.keys("facture", "decomptes");
                   pm.expect(statements).to.be.an("array").that.is.not.empty;
               }
-              if (mode !== "decompte") {
+              if (["facture", "mixte"].includes(mode)) {
                   pm.expect(invoices).to.be.an("array").of.length(1);
                   checkFields(invoices[0], invoiceColumns);
                   ["Montant_HT", "Montant_TVA", "Montant_TTC"].forEach((key) => {
@@ -71,7 +77,7 @@ scripts:
               statements.forEach(({fichier, lignes}) => {
                   pm.expect(fichier).to.be.a("string");
                   pm.expect(lignes).to.be.an("array");
-                  lignes.forEach((line) => checkFields(line, statementColumns));
+                  lignes.forEach((line) => checkFields(line, tableColumns));
               });
           });
           statements.forEach(({fichier, lignes}) => {
@@ -115,10 +121,10 @@ scripts:
           })) : [];
           const statementTables = statements.map(({fichier, lignes}) => ({
               fichier,
-              rows: lignes.map((record) => statementColumns.map(([, key, numeric]) => ({
+              rows: lignes.map((record) => tableColumns.map(([, key, numeric]) => ({
                   value: record[key],
                   className: numeric ? "numeric" : ""
               })))
           }));
-          pm.visualizer.set(template, {invoiceRows, statementTables, headers: statementColumns.map(([label]) => label)});
+          pm.visualizer.set(template, {invoiceRows, statementTables, headers: tableColumns.map(([label]) => label)});
       }

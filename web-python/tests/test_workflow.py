@@ -343,15 +343,14 @@ def test_previous_statement_uses_latest_active_version_and_rejects_retroactive_v
         }
         service.decide(actor, replacement.id, "valider")
         assert first.superseded_at is not None and replacement.superseded_at is None
-        assert service.previous_statement_reference(later)["stale"]
-        service.recheck(actor, later.id)
+        assert not later.anomalies
         assert service.previous_statement_reference(later) == {
             "id": replacement.id, "period": "2025-01", "version": 2, "known": True, "stale": False,
         }
         service.decide(actor, later.id, "valider")
         assert control.previous_statements[-1] == {
             "source": f"Décompte #{replacement.id} · 2025-01 · v2",
-            "lines": [{"code": "A102", "cumulative_quantity": "75"}],
+            "lines": [{"code": "A102", "cumulative_quantity": "75", "unit_price": "250"}],
         }
         pending, third = service.deposit_batch(actor, market_id, [
             Deposit("2025-02", store(files)), Deposit("2025-03", store(files)),
@@ -364,7 +363,7 @@ def test_previous_statement_uses_latest_active_version_and_rejects_retroactive_v
         service.decide(actor, third.id, "valider")
         assert control.previous_statements[-1] == {
             "source": f"Décompte #{later.id} · 2025-02 · v1",
-            "lines": [{"code": "A102", "cumulative_quantity": "115"}],
+            "lines": [{"code": "A102", "cumulative_quantity": "115", "unit_price": "250"}],
         }
         retroactive, = service.deposit_batch(actor, market_id, [Deposit("2025-01", store(files))])
         ready_extraction(service, actor, retroactive, LINE, files)
@@ -414,6 +413,164 @@ def test_parallel_validations_recheck_history_after_market_lock(workflow_state):
     with factory() as db:
         assert db.get(Decompte, early_id).status == "VALIDE"
         assert db.get(Decompte, late_id).status == "EN_ALERTE"
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 0, 2)])
+def test_batch_uses_saved_cumulative_quantities_before_approval(workflow_state, order):
+    factory, files, _, bureau_id, market_id = workflow_state
+    with factory() as db:
+        service = Workflow(db, files, FixtureControl())
+        actor = db.get(User, bureau_id)
+        third, first, second = service.deposit_batch(actor, market_id, [
+            Deposit(f"2025-0{month}", store(files, f"DP{month}.pdf")) for month in (3, 1, 2)
+        ])
+        records = [first, second, third]
+        for index in order:
+            opening, monthly, cumulative = [
+                ("0", "2535.00", "2535.00"), ("2535.00", "1677.43", "4212.43"),
+                ("4212.43", "3059.63", "7272.06"),
+            ][index]
+            line = dict(LINE, previous_quantity=opening, month_quantity=monthly, cumulative_quantity=cumulative)
+            service.store_extraction(records[index].id, 1, {"lines": [line], "issues": []})
+            db.commit()
+            assert not records[index].anomalies
+            if index and not records[index-1].lines:
+                assert records[index].status == "A_CONTROLER"
+        ids = [r.id for r in records]
+    with factory() as db:
+        service = Workflow(db, files, FixtureControl())
+        first, second, third = [db.get(Decompte, key) for key in ids]
+        assert all(r.status == "CONFORME" and not r.anomalies for r in (first, second, third))
+        assert service.previous_statement_reference(second)["id"] == first.id
+        assert service.previous_statement_reference(third)["id"] == second.id
+        assert service.previous_statement_reference(third)["provisional"]
+
+
+def test_pending_reference_does_not_hide_discrepancies_or_allow_approval(workflow_state):
+    factory, files, _, bureau_id, market_id = workflow_state
+    with factory() as db:
+        actor = db.get(User, bureau_id)
+        service = Workflow(db, files, FixtureControl())
+        first, second = service.deposit_batch(actor, market_id, [
+            Deposit("2025-01", store(files)), Deposit("2025-02", store(files)),
+        ])
+        ready_extraction(service, actor, second, dict(LINE, previous_quantity="39"), files)
+        assert second.anomalies == [] and service.previous_statement_reference(second)["pending"]
+        service.store_extraction(first.id, 1, {"lines": [LINE], "issues": [{"rule": "RM-07"}]})
+        db.commit()
+        assert second.anomalies == [{"rule": "RM-04", "expected": "40", "severity": "ALERTE"}]
+        with pytest.raises(WorkflowError, match="précédent"):
+            service.decide(actor, second.id, "valider", "Justification")
+        service.retry(actor, first.id)
+        assert service.previous_statement_reference(second)["stale"]
+        service.store_extraction(first.id, 2, {"lines": [dict(LINE, cumulative_quantity="39")], "issues": []})
+        db.commit()
+        assert second.status == "CONFORME" and not second.anomalies
+        assert not service.previous_statement_reference(second)["stale"]
+
+
+def test_parallel_worker_saves_out_of_order_results_and_rechecks(workflow_state):
+    factory, files, _, bureau_id, market_id = workflow_state
+    first_started, release = Event(), Event()
+
+    class ParallelControl(FixtureControl):
+        def extract(self, name, *document):
+            if name == "DP1.pdf":
+                first_started.set()
+                assert release.wait(10)
+                return {"lines": [LINE], "issues": []}
+            return {"lines": [dict(LINE, previous_quantity="40", cumulative_quantity="80")], "issues": []}
+
+    control = ParallelControl()
+    with factory() as db:
+        first, second = Workflow(db, files, control).deposit_batch(db.get(User, bureau_id), market_id, [
+            Deposit("2025-01", store(files, "DP1.pdf")), Deposit("2025-02", store(files, "DP2.pdf")),
+        ])
+    with ThreadPoolExecutor(2) as pool:
+        first_task = pool.submit(process_one, factory, files, control)
+        try:
+            assert first_started.wait(5)
+            assert pool.submit(process_one, factory, files, control).result(timeout=5)
+            with factory() as db:
+                pending = db.get(Decompte, second.id)
+                assert pending.lines[0]["cumulative_quantity"] == "80"
+                assert pending.status == "A_CONTROLER" and not pending.anomalies
+        finally:
+            release.set()
+        assert first_task.result(timeout=5)
+    with factory() as db:
+        done = db.get(Decompte, second.id)
+        assert done.status == "CONFORME" and not done.anomalies
+        assert Workflow(db, files, control).previous_statement_reference(done)["id"] == first.id
+        assert [j.status for j in db.scalars(select(PythonJob))] == ["done", "done"]
+
+
+def test_failed_check_preserves_readings_and_allows_retry_without_ocr(workflow_state):
+    factory, files, _, bureau_id, market_id = workflow_state
+
+    class Unavailable(FixtureControl):
+        def check(self, *args):
+            raise DocumentControlError("Contrôle indisponible")
+
+    with factory() as db:
+        actor = db.get(User, bureau_id)
+        service = Workflow(db, files, Unavailable())
+        first, second = service.deposit_batch(actor, market_id, [
+            Deposit("2025-01", store(files)), Deposit("2025-02", store(files)),
+        ])
+        service.store_extraction(second.id, 1, {"lines": [dict(LINE, previous_quantity="40")], "issues": []})
+        service.store_extraction(first.id, 1, {"lines": [LINE], "issues": []})
+        db.commit()
+        for record in (first, second):
+            assert record.status == "A_CONTROLER" and record.lines
+            assert service.previous_statement_reference(record)["retry"]
+            Workflow(db, files, FixtureControl()).recheck(actor, record.id)
+            assert record.status == "CONFORME" and not record.anomalies
+
+
+def test_rejected_provisional_reference_reuses_valid_history_without_new_ocr(workflow_state):
+    factory, files, _, bureau_id, market_id = workflow_state
+    with factory() as db:
+        actor = db.get(User, bureau_id)
+        service = Workflow(db, files, FixtureControl())
+        first, intermediate, last = service.deposit_batch(actor, market_id, [
+            Deposit(f"2025-0{month}", store(files)) for month in (1, 2, 3)
+        ])
+        ready_extraction(service, actor, first, LINE, files)
+        service.decide(actor, first.id, "valider")
+        for item, cumulative in [(intermediate, "70"), (last, "80")]:
+            line = dict(LINE, previous_quantity="40", cumulative_quantity=cumulative)
+            service.store_extraction(item.id, 1, {"lines": [line], "issues": []})
+            db.commit()
+        assert last.anomalies[0]["expected"] == "70"
+        service.decide(actor, intermediate.id, "rejeter", "Dépôt erroné")
+        assert service.previous_statement_reference(last)["id"] == first.id
+        assert last.status == "CONFORME" and last.extraction_attempt == 1
+        assert last.lines[0]["cumulative_quantity"] == "80"
+
+
+def test_failed_predecessor_is_not_zero_or_an_older_period(workflow_state):
+    factory, files, _, bureau_id, market_id = workflow_state
+    with factory() as db:
+        actor = db.get(User, bureau_id)
+        service = Workflow(db, files, FixtureControl())
+        first, second, third = service.deposit_batch(actor, market_id, [
+            Deposit(f"2025-0{month}", store(files)) for month in (1, 2, 3)
+        ])
+        ready_extraction(service, actor, first, LINE, files)
+        service.decide(actor, first.id, "valider")
+        service.store_extraction(second.id, 1, None)
+        service.store_extraction(third.id, 1, {"lines": [dict(LINE, previous_quantity="80")], "issues": []})
+        db.commit()
+        assert service.previous_statement_reference(third)["unreadable"]
+        assert third.status == "A_CONTROLER" and not third.anomalies
+        service.retry(actor, second.id)
+        service.store_extraction(second.id, 2, {
+            "lines": [dict(LINE, previous_quantity="40", cumulative_quantity="80")], "issues": [],
+        })
+        db.commit()
+        assert third.status == "CONFORME" and not third.anomalies
+        assert service.previous_statement_reference(third)["id"] == second.id
 
 
 def test_invoice_round_half_up_is_exact_for_negative_adjustments():

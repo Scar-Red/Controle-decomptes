@@ -1,7 +1,7 @@
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from ..models.board import BoardLine
 from ..models.invoice import InvoiceDetails, InvoiceFields, InvoiceItem
@@ -20,6 +20,20 @@ class StatementRecord(BaseModel):
     cumulative_quantity: str
     unit_price: str
     amount: str
+
+
+class SynthesisRecord(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    object: str
+    percentage: str
+    date_roll_up: str = Field(alias="date roll-up")
+    previous_roll_up: str = Field(alias="previous roll-up")
+    situation_counts: str = Field(alias="situation counts")
+
+
+class SynthesisExtraction(BaseModel):
+    records: list[SynthesisRecord]
 
 
 class ExtractionResult(BaseModel):
@@ -105,7 +119,7 @@ class BoardExtraction(BaseModel):
     warnings: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
-ExtractionProfile = Literal["texte", "decompte", "facture"]
+ExtractionProfile = Literal["texte", "decompte", "facture", "synthese"]
 
 
 class TextPage(BaseModel):

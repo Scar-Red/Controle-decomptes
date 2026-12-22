@@ -1,3 +1,4 @@
+import re
 from collections import Counter, defaultdict
 from decimal import Decimal, localcontext
 from unicodedata import normalize
@@ -16,7 +17,10 @@ HT_TOLERANCE = Decimal("100")
 
 
 def normalize_code(value: str | None) -> str:
-    return normalize("NFC", value.strip().upper()) if value else ""
+    # Les scans produisent souvent « E1 – 1 » pour « E1-1 ». Conserver les
+    # autres espaces et la ponctuation qui peuvent distinguer deux prestations.
+    code = normalize("NFC", value.strip().upper()) if value else ""
+    return re.sub(r"\s*[-‐‑‒–—−]\s*", "-", code)
 
 
 def decimal_text(value: Decimal) -> str:
@@ -30,14 +34,18 @@ def check(request: CheckRequest) -> CheckResult:
 
     previous = request.previous_statement
     previous_totals: defaultdict[str, list[Decimal | None]] = defaultdict(list)
+    by_price: defaultdict[tuple[str, Decimal], list[Decimal | None]] = defaultdict(list)
     if previous:
         for item in previous.lines:
             code = normalize_code(item.code)
             if not code:
                 raise ValueError("Le décompte précédent contient un code vide.")
             previous_totals[code].append(item.cumulative_quantity)
+            if item.unit_price is not None:
+                by_price[code, item.unit_price].append(item.cumulative_quantity)
 
     counts = Counter(normalize_code(line.code) for line in request.lines)
+    price_counts = Counter((normalize_code(line.code), line.unit_price) for line in request.lines)
     anomalies: list[Anomaly] = []
 
     with localcontext() as context:
@@ -88,10 +96,19 @@ def check(request: CheckRequest) -> CheckResult:
 
             if code and line.previous_quantity is not None:
                 totals = previous_totals.get(code, [])
-                expected_previous = Decimal(0)
-                if totals:
-                    expected_previous = totals[0] if len(totals) == 1 else None
-                if line.previous_quantity != expected_previous:
+                # Pour un code répété, ne jamais choisir le cumul d'après la
+                # quantité à contrôler ou l'ordre des lignes.
+                candidates = totals
+                if len(totals) > 1:
+                    candidates = []
+                    if line.unit_price is not None and price_counts[code, line.unit_price] == 1:
+                        candidates = by_price.get((code, line.unit_price), [])
+                # Seul le début de l'historique implique un cumul nul.
+                expected_previous = Decimal(0) if previous is None else (
+                    candidates[0] if len(candidates) == 1 else None
+                )
+                new_item = previous is not None and bool(previous.lines) and not totals and line.previous_quantity == 0
+                if not new_item and line.previous_quantity != expected_previous:
                     previous_evidence = None
                     if previous:
                         previous_evidence = {
@@ -101,9 +118,13 @@ def check(request: CheckRequest) -> CheckResult:
                                 decimal_text(expected_previous) if totals and expected_previous is not None else None
                             ),
                         }
+                        if len(totals) > 1 and len(candidates) == 1:
+                            previous_evidence["unit_price"] = decimal_text(line.unit_price)
                     message = "La quantité précédente diffère du cumul attendu."
                     difference = None
-                    if expected_previous is None:
+                    if previous is not None and not totals:
+                        message = "Code absent du décompte précédent. Vérifiez le report sur le document original."
+                    elif expected_previous is None:
                         message = "Le cumul de ce code dans le décompte précédent est absent ou ambigu."
                     else:
                         difference = decimal_text(line.previous_quantity - expected_previous)

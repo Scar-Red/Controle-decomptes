@@ -39,6 +39,7 @@
                 {{ ui.field_error(validation, 'marche_id') }}
             </div>
             <p class="note">De 1 à 5 décomptes. {{ document_formats }} · 20 Mio par fichier et 100 Mio par lot, factures comprises.</p>
+            <p class="note">Choisissez une période distincte pour chaque décompte successif. Un nouveau dépôt sur le même mois crée une autre version.</p>
             {{ ui.field_error(validation, 'documents') }}
             {% for number in range(1, 6) %}
                 {% set number_text = number|string %}

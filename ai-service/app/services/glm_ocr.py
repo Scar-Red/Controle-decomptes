@@ -1,3 +1,4 @@
+import base64
 import logging
 import os
 import re
@@ -9,9 +10,10 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 
+import httpx
 from PIL import Image
 
-from ..db.model_store import model_directory
+from ..db.model_store import MODEL_ID, model_directory
 from .extraction import ALIASES, MAX_COLUMNS, label, parse_decimal
 
 
@@ -39,6 +41,38 @@ class GlmOcrError(RuntimeError):
         self.status_code = status_code
 
 
+def transcribe_mtp(image: bytes, prompt: str, timeout: float) -> str:
+    """Keep the request on the Compose network. Only the server allocates GPU memory."""
+    data = base64.b64encode(image).decode("ascii")
+    try:
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(5, timeout)), trust_env=False) as client:
+            response = client.post("http://ocr-mtp:8080/v1/chat/completions", json={
+                "model": MODEL_ID,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}},
+                    {"type": "text", "text": prompt},
+                ]}],
+                "temperature": 0, "max_tokens": MAX_NEW_TOKENS,
+            })
+        response.raise_for_status()
+        choice = response.json()["choices"][0]
+        if choice["finish_reason"] != "stop":
+            raise GlmOcrError("Le serveur GLM-OCR a renvoyé une transcription incomplète.", 502)
+        text = choice["message"]["content"]
+        if not isinstance(text, str):
+            raise ValueError("Invalid content")
+        return text
+    except httpx.TimeoutException as error:
+        raise GlmOcrError("GLM-OCR a dépassé le délai de réponse.", 504) from error
+    except httpx.TransportError as error:
+        raise GlmOcrError("Le serveur GLM-OCR MTP est indisponible.", 503) from error
+    except httpx.HTTPStatusError as error:
+        status = error.response.status_code
+        raise GlmOcrError("Échec du traitement GLM-OCR MTP.", status if status in (503, 504) else 502) from error
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise GlmOcrError("Réponse GLM-OCR MTP invalide.", 502) from error
+
+
 @lru_cache(maxsize=1)
 def load_transformers(model_dir: Path, preference: str):
     import torch
@@ -62,10 +96,13 @@ def load_transformers(model_dir: Path, preference: str):
 class GlmOcr:
     model_dir: Path
     device: str
+    use_mtp: bool = False
 
     @classmethod
     def connect(cls) -> "GlmOcr | None":
         directory = model_directory()
+        if os.getenv("GLM_OCR_BACKEND") == "mtp":
+            return cls(directory, "cuda", use_mtp=True)
         if not ((directory / "config.json").is_file() and (directory / "model.safetensors").is_file()):
             return None
         return cls(directory, os.environ.get("GLM_OCR_DEVICE", "auto"))
@@ -86,6 +123,8 @@ class GlmOcr:
     def transcribe(self, image: bytes, prompt: str, timeout: float) -> str:
         deadline = monotonic() + timeout
         deadline_error = "GLM-OCR a dépassé le délai de réponse."
+        if self.use_mtp and timeout > 0:
+            return transcribe_mtp(image, prompt, timeout)
         if timeout <= 0 or not INFERENCE_LOCK.acquire(timeout=timeout):
             raise GlmOcrError(deadline_error, 504)
         try:

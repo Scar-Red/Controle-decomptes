@@ -33,6 +33,7 @@ class ContractLine(BaseModel):
 class PreviousLine(BaseModel):
     code: Code
     cumulative_quantity: DecimalValue | None
+    unit_price: DecimalValue | None = Field(default=None, description="PU HT pour distinguer deux occurrences du même code.")
 
 
 class PreviousStatement(BaseModel):

@@ -10,7 +10,7 @@
 {% set contract_rules = ('RM-01', 'RM-02', 'RM-03', 'RM-09') %}
 {% set controls_complete = checked|default(statement.status in ['CONFORME', 'VALIDE']) %}
 {% set invoice_conforme = invoice and invoice.status == 'CONFORME' and invoice_comparison.status|default('EN_ATTENTE') == 'CONFORME' %}
-{% set approval_available = statement.status in ['CONFORME','EN_ALERTE'] and declared_totals and invoice_conforme %}
+{% set approval_available = statement.status in ['CONFORME','EN_ALERTE'] and declared_totals and invoice_conforme and not previous_statement.provisional and not previous_statement.stale %}
 
 <header class="page-heading">
     <div>
@@ -38,10 +38,13 @@
             {% if version and version.source_file_name %}<a class="link" href="/marches/{{ market.id }}/bordereaux/{{ version.id }}/original">Version {{ version.number }}</a>
             {% elif version %}<a class="link" href="/marches/{{ market.id }}#board-title">Version {{ version.number }}</a>{% else %}—{% endif %}
         </dd></div>
-        <div><dt>Décompte précédent validé</dt><dd>
+        <div><dt>Décompte précédent</dt><dd>
             {% if previous_statement and previous_statement.stale %}À recontrôler
             {% elif previous_statement and previous_statement.id %}
             <a class="link" href="/decomptes/{{ previous_statement.id }}">{{ ui.period(previous_statement.period) }} · V{{ previous_statement.version }}</a>
+            {% if previous_statement.unreadable %}<span class="note">Cumul indisponible. Relancez la lecture du décompte précédent.</span>
+            {% elif previous_statement.pending %}<span class="note">Contrôle automatique dès que le cumul précédent sera disponible.</span>
+            {% elif previous_statement.provisional %}<span class="note">Cumul provisoire · validez d’abord la période précédente</span>{% endif %}
             {% elif previous_statement and previous_statement.known %}Aucun précédent
             {% else %}À établir au contrôle{% endif %}
         </dd></div>
@@ -51,10 +54,11 @@
             {% else %}—{% endif %}
         </dd></div>
     </dl>
-    {% if can_recheck and (previous_statement.stale or statement.status == 'A_CONTROLER') %}
+    {% if can_recheck and (previous_statement.stale or (statement.status == 'A_CONTROLER' and not previous_statement.pending)) %}
     <form class="panel-foot action-list" action="{{ act }}/recontroler" method="post">
         {{ ui.token(csrf_token) }}
-        {% if previous_statement.stale %}<p class="note">Le décompte précédent a changé depuis ce contrôle.</p>{% endif %}
+        {% if previous_statement.retry %}<p class="note">Les lignes sont enregistrées. Le contrôle a été interrompu.</p>
+        {% elif previous_statement.stale %}<p class="note">La référence au décompte précédent doit être vérifiée.</p>{% endif %}
         <button class="button secondary" type="submit">Relancer les contrôles</button>
     </form>
     {% endif %}
@@ -69,8 +73,8 @@
         {% if controls_complete and not line_results and not general_findings %}
         <p class="note">Aucun écart sur les lignes.</p>
         {% endif %}
-        {% if processing and statement.status in ['RECU', 'EXTRACTION_EN_COURS'] %}
-        <a class="link" href="{{ act }}">Actualiser le dossier</a>
+        {% if processing and (statement.status in ['RECU', 'EXTRACTION_EN_COURS'] or previous_statement.reading) %}
+        <a class="link" href="{{ act }}" data-refresh>Actualiser le dossier</a>
         {% endif %}
         {% if can_retry %}
         <form action="{{ act }}/extraire" method="post">
@@ -237,6 +241,7 @@
     {% set action_labels = {
         'DEPOT':'Document déposé','RELANCE_EXTRACTION':'Extraction relancée','EXTRACTION':'Extraction terminée',
         'ECHEC_EXTRACTION':'Échec de l’extraction','REVUE_LIGNES':'Lignes vérifiées','CONTROLE':'Contrôles effectués',
+        'CONTROLE_EN_ATTENTE':'En attente du cumul précédent','CONTROLE_A_RELANCER':'Contrôle à relancer',
         'LECTURE_CONFIRMEE':'Lecture OCR confirmée','REFERENCE_SUPPRIMEE':'Décompte précédent supprimé',
         'REJET':'Décompte rejeté','DEMANDE_CORRECTION':'Correction demandée','VALIDATION':'Décompte validé',
         'FACTURE_DEPOT':'Facture déposée','FACTURE_CONTROLE':'Facture contrôlée','FACTURE_REVUE':'Montants de la facture vérifiés'

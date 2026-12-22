@@ -57,6 +57,7 @@ services:
     environment:
       GLM_OCR_MODEL_DIR: /models/glm-ocr
       GLM_OCR_DEVICE: ${GLM_OCR_DEVICE:-auto}
+      GLM_OCR_BACKEND: ${GLM_OCR_BACKEND:-transformers}
       INVOICE_SERVICE_URL: http://invoice:8002
     volumes:
       - ${GLM_OCR_HOST_MODEL_DIR:-glm-ocr-model}:/models/glm-ocr
@@ -73,6 +74,7 @@ services:
       target: invoice
     environment:
       GLM_OCR_SERVICE_URL: http://ai:8001
+      GLM_OCR_BATCH_SIZE: ${GLM_OCR_BATCH_SIZE:-1}
     depends_on:
       ai:
         condition: service_healthy
@@ -115,7 +117,9 @@ services:
   worker:
     image: controle-decomptes-python:local
     pull_policy: never
-    environment: *python-environment
+    environment:
+      <<: *python-environment
+      CONTROLE_WORKERS: ${CONTROLE_WORKERS:-2}
     depends_on:
       migrate:
         condition: service_completed_successfully

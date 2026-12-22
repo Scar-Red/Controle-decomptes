@@ -176,7 +176,7 @@ def test_cumulative_quantities_roll_forward_over_three_statements():
 
 
 @pytest.mark.parametrize(("prior_lines", "expected"), [
-    ([], "0"),
+    ([], None),
     ([{"code": "A102", "cumulative_quantity": None}], None),
     ([{"code": "A102", "cumulative_quantity": "70"}, {"code": "a102", "cumulative_quantity": "80"}], None),
 ])
@@ -185,6 +185,47 @@ def test_report_distinguishes_an_absent_code_from_an_unusable_cumulative(prior_l
     anomaly, = result["anomalies"]
     assert (anomaly["rule"], anomaly["expected"], anomaly["severity"]) == ("RM-04", expected, "ALERTE")
     assert anomaly["evidence"]["previous_statement"]["code_present"] is bool(prior_lines)
+    assert anomaly["evidence"]["difference"] is None
+
+
+def test_previous_uses_code_not_row_order_and_tolerates_ocr_dashes():
+    previous = {"source": "DP1", "lines": [
+        {"code": "E11", "cumulative_quantity": "10"},
+        {"code": "e1 – 1", "cumulative_quantity": "70"},
+    ]}
+    result = checked([dict(LINE, code="E1‑1")], contract=[dict(CONTRACT[0], code="E1-1")], previous=previous)
+    assert result == {"status": "CONFORME", "anomalies": []}
+
+
+def test_new_item_and_real_zero_are_distinct_from_missing_previous_code():
+    prior = {"source": "DP1", "lines": [{"code": "B208", "cumulative_quantity": "70"}]}
+    problem, = checked([LINE], previous=prior)["anomalies"]
+    assert problem["expected"] is None and not problem["evidence"]["previous_statement"]["code_present"]
+    new = dict(LINE, previous_quantity="0", cumulative_quantity="40", amount="10000")
+    assert checked([new], previous=prior)["anomalies"] == []
+    prior["lines"].append({"code": "A102", "cumulative_quantity": "0.00"})
+    problem, = checked([LINE], previous=prior)["anomalies"]
+    assert problem["expected"] == "0.00" and problem["evidence"]["previous_statement"]["code_present"]
+    assert checked([LINE], previous=None)["anomalies"][0]["expected"] == "0"
+
+
+def test_repeated_code_uses_unique_price_without_hiding_duplicate_or_quantity_discrepancy():
+    previous = {"source": "DP1", "lines": [
+        {"code": "B15-39", "unit_price": "10296.00", "cumulative_quantity": "9"},
+        {"code": "B15-39", "unit_price": "9450.00", "cumulative_quantity": "2"},
+    ]}
+    rows = [dict(LINE, code="B15-39", unit_price=price, previous_quantity=quantity)
+            for price, quantity in [("9450", "2.00"), ("10296", "9.00")]]
+    findings = checked(rows, previous=previous)["anomalies"]
+    assert sum(a["rule"] == "RM-02" for a in findings) == 2
+    assert not any(a["rule"] == "RM-04" for a in findings)
+    rows[0]["previous_quantity"] = "9"
+    alert, = [a for a in checked(rows, previous=previous)["anomalies"] if a["rule"] == "RM-04"]
+    assert alert["expected"] == "2" and alert["evidence"]["line"] == 1
+    assert alert["evidence"]["previous_statement"]["unit_price"] == "9450"
+    previous["lines"][0]["unit_price"] = "9450"
+    assert [a["expected"] for a in checked(rows, previous=previous)["anomalies"]
+            if a["rule"] == "RM-04"] == [None, None]
 
 
 def test_calculation_controls_use_the_displayed_values():

@@ -30,6 +30,11 @@ scripts:
               });
               return;
           }
+          if (profile === "synthese") {
+              pm.expect(jsonData).to.be.an("array").that.is.not.empty;
+              jsonData.forEach((row) => pm.expect(row).to.have.keys("object", "percentage", "date roll-up", "previous roll-up", "situation counts"));
+              return;
+          }
           pm.expect(jsonData).to.have.property("engine");
           pm.expect(jsonData).to.have.property("profile");
           pm.expect(jsonData).to.have.property("result");
@@ -41,7 +46,7 @@ description: "Dans Body > form-data, joindre un fichier au champ file de type Fi
 queryParams:
   - key: profile
     value: texte
-    description: texte, facture ou decompte
+    description: texte, facture, decompte ou synthese
   - key: allow_fallback
     value: "true"
     description: Autoriser la lecture de secours

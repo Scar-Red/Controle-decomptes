@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from threading import Event
@@ -41,6 +42,8 @@ def claim_job(db: Session, lease_seconds: float, now: datetime | None = None) ->
     with transaction(db):
         row = db.execute(
             select(PythonJob.id, PythonJob.kind, PythonJob.record_id, PythonJob.attempt)
+            # Reserve the next job during the short claim transaction only.
+            .with_hint(PythonJob, "WITH (UPDLOCK, READPAST, READCOMMITTEDLOCK)", dialect_name="mssql")
             .where(eligible).order_by(PythonJob.available_at, PythonJob.id).limit(1)
         ).first()
         if row is None:
@@ -123,23 +126,13 @@ def process_one(session_factory, store: FileStore, control: DocumentControl | No
 
     with session_factory() as db:
         workflow = Workflow(db, store, control)
-        try:
-            finish_job(db, workflow, job, payload, error_message, apply=document is not None)
-        except DocumentControlError as error:
-            # A recheck failure rolls back both the extracted state and the queue completion.
-            finish_job(db, workflow, job, None, str(error))
+        finish_job(db, workflow, job, payload, error_message, apply=document is not None)
     logger.info("Traitement %s terminé.", job.id)
     return True
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    root = os.environ.get("STORAGE_ROOT", "/app/storage/app/private")
-    store = FileStore(root)
+def consume(store: FileStore, stop: Event) -> None:
     control = DocumentControl(store)
-    stop = Event()
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
     while not stop.is_set():
         try:
             if process_one(SessionLocal, store, control):
@@ -147,6 +140,20 @@ def main() -> None:
         except Exception as error:
             logger.error("Le traitement reprendra après une erreur %s.", type(error).__name__)
         stop.wait(1)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    store = FileStore(os.environ.get("STORAGE_ROOT", "/app/storage/app/private"))
+    stop = Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    concurrency = max(1, min(5, int(os.environ.get("CONTROLE_WORKERS", "2"))))
+    logger.info("Traitements de documents simultanés : %d.", concurrency)
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        tasks = [pool.submit(consume, store, stop) for _ in range(concurrency)]
+        for task in tasks:
+            task.result()
 
 
 if __name__ == "__main__":

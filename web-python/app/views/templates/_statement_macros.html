@@ -69,16 +69,19 @@
         {% set previous = source.previous_statement %}
         {% if previous %}
         <dl class="definition-grid">
-            <div><dt>Décompte précédent validé</dt><dd>{{ previous.source }}</dd></div>
+            <div><dt>Décompte précédent</dt><dd>{{ previous.source }}</dd></div>
+            {% if previous.unit_price is defined %}
+            <div><dt>Prix unitaire HT</dt><dd>{{ ui.decimal(previous.unit_price) }}</dd></div>
+            {% endif %}
             {% if previous.cumulative_quantity is not none %}
             <div><dt>Quantité cumulée</dt><dd>{{ ui.decimal(previous.cumulative_quantity) }}</dd></div>
             {% endif %}
         </dl>
         {% if not previous.code_present %}
-        <p class="note">Ce code est absent du décompte précédent. La quantité précédente attendue est zéro.</p>
+        <p class="note">Le cumul de cette prestation est indisponible sur la période précédente.</p>
         {% endif %}
         {% else %}
-        <p class="note">Aucun décompte antérieur validé. La quantité précédente attendue est zéro.</p>
+        <p class="note">Premier décompte du marché. La quantité précédente attendue est zéro.</p>
         {% endif %}
         {% elif source.history is defined %}
         {% if source.history %}
