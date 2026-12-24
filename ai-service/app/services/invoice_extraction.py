@@ -165,6 +165,10 @@ def identifier(value: str) -> str | None:
     return None
 
 
+def invoice_row(designation: str, amount: str | None = None) -> InvoiceRow:
+    return {"designation": designation[:1000], "amount_ht": read_amount(amount)}
+
+
 def invoice_items(lines: list[str]) -> list[InvoiceRow]:
     items = []
     pending = []
@@ -175,7 +179,7 @@ def invoice_items(lines: list[str]) -> list[InvoiceRow]:
             pending.clear()
         elif in_items and label(text).startswith(TOTAL_PREFIXES):
             if pending:
-                items.append({"designation": " ".join(pending)[:1000], "amount_ht": None})
+                items.append(invoice_row(" ".join(pending)))
             in_items = False
             pending.clear()
         elif in_items:
@@ -186,11 +190,11 @@ def invoice_items(lines: list[str]) -> list[InvoiceRow]:
             designation = " ".join((*pending, text[:amount.start()].strip())).strip()
             pending.clear()
             if designation:
-                items.append({"designation": designation[:1000], "amount_ht": read_amount(amount[1])})
+                items.append(invoice_row(designation, amount[1]))
         elif service := SERVICE_LABEL.fullmatch(text):
-            items.append({"designation": service[1][:1000], "amount_ht": None})
+            items.append(invoice_row(service[1]))
     if pending:
-        items.append({"designation": " ".join(pending)[:1000], "amount_ht": None})
+        items.append(invoice_row(" ".join(pending)))
     return items
 
 
@@ -367,10 +371,13 @@ def build_invoice(sources: Iterable[Iterable[list]], issues: list[str], *, inclu
     return invoice_result(*collect_invoice(sources, include_details=include_details), issues)
 
 
-def invoice_result(candidates, details, items, issues) -> InvoiceExtraction:
+def invoice_result(
+    candidates: dict[str, list[tuple[int, Decimal]]], details: dict[str, str],
+    items: list[InvoiceRow], issues: list[str],
+) -> InvoiceExtraction:
     fields = {}
     for field, field_label in INVOICE_FIELDS.items():
-        entries = candidates[field]
+        entries = candidates.get(field)
         if not entries:
             issues.append(f"{field_label} à renseigner ou à confirmer.")
             continue

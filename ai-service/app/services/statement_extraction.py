@@ -2,7 +2,7 @@
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal
 
 from pydantic import ValidationError
@@ -128,7 +128,7 @@ def header_columns(words: list[pdf.Word]) -> list[tuple[str, float, float]]:
 
 
 def word_table_rows(
-    rows: list[list[pdf.Word]], has_header: Callable[[dict[str, int | None]], bool],
+    rows: list[list[pdf.Word]],
 ) -> Iterator[tuple[int, dict[str, str | None]]]:
     columns: list[tuple[str, float, float]] = []
     for row_number, words in enumerate(rows, start=1):
@@ -136,7 +136,7 @@ def word_table_rows(
         header: dict[str, int | None] = {}
         for index, (field, _, _) in enumerate(candidate):
             header[field] = None if field in header else index
-        if has_header(header):
+        if is_table_header(header):
             columns = candidate
         elif columns:
             boundaries = [
@@ -153,27 +153,21 @@ def word_table_rows(
             yield row_number, values
 
 
-def table_rows(
-    rows: pdf.PageRows, has_header: Callable[[dict[str, int | None]], bool] = is_table_header,
-) -> Iterator[tuple[int, dict[str, object]]]:
-    if rows.cells is None:
-        yield from word_table_rows(rows.words, has_header)
-        return
-    yield from cell_table_rows(rows.cells, has_header, aliases=GLM_HEADER_ALIASES)
-
-
-def statement_header(rows: pdf.PageRows) -> list[str] | None:
-    return next((cells for cells in reversed(rows.cells or []) if is_table_header(cell_columns(cells, GLM_HEADER_ALIASES))), None)
+def is_ocr_header(cells: list[str]) -> bool:
+    return is_table_header(cell_columns(cells, GLM_HEADER_ALIASES))
 
 
 def statement_table_rows(rows: pdf.PageRows, prior_header: list[str] | None) -> Iterator[tuple[int, dict[str, object]]]:
-    if rows.cells is None or prior_header is None:
-        yield from table_rows(rows)
+    if rows.cells is None:
+        yield from word_table_rows(rows.words)
         return
-    header_row = next((index for index, cells in enumerate(rows.cells) if is_table_header(cell_columns(cells, GLM_HEADER_ALIASES))), None)
-    yield from continuation_rows(rows.cells[:header_row], prior_header)
-    if header_row is not None:
-        yield from table_rows(rows)
+    if prior_header is not None:
+        # Seules les lignes avant le premier nouvel en-tête reprennent les colonnes précédentes.
+        first_header = next((i for i, cells in enumerate(rows.cells) if is_ocr_header(cells)), None)
+        yield from continuation_rows(rows.cells[:first_header], prior_header)
+        if first_header is None:
+            return
+    yield from cell_table_rows(rows.cells, is_table_header, aliases=GLM_HEADER_ALIASES)
 
 
 def continuation_rows(records: list[list[str]], prior_header: list[str]) -> Iterator[tuple[int, dict[str, object]]]:
@@ -200,11 +194,11 @@ def continuation_rows(records: list[list[str]], prior_header: list[str]) -> Iter
 def extract_xlsx(content: bytes) -> ExtractionResult:
     result = ExtractionResult(lines=[], issues=[])
     with open_spreadsheet(content) as workbook:
-        result.totals = extract_totals(
-            footer
-            for sheet in workbook.worksheets
-            for footer in statement_rows(result, cell_table_rows(spreadsheet_rows(sheet), is_table_header), {"worksheet": sheet.title})
-        )
+        footers = []
+        for sheet in workbook.worksheets:
+            rows = cell_table_rows(spreadsheet_rows(sheet), is_table_header)
+            footers.extend(statement_rows(result, rows, {"worksheet": sheet.title}))
+        result.totals = extract_totals(footers)
     if not result.lines:
         result.issues.append(review_issue("Aucune ligne de décompte n’a été reconnue dans le classeur.", {}))
     return result
@@ -225,8 +219,7 @@ def extract_statement(
     ):
         previous_count = len(result.lines)
         footers.extend(statement_rows(result, statement_table_rows(rows, prior_header), {"page": page_number}))
-        if header := statement_header(rows):
-            prior_header = header
+        prior_header = next((cells for cells in reversed(rows.cells or []) if is_ocr_header(cells)), prior_header)
         if used_ocr:
             result.issues.append(review_issue(
                 f"Les valeurs lues par {used_ocr} sur cette page doivent être confirmées.",
