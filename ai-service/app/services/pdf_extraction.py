@@ -1,9 +1,7 @@
 import csv
 import os
-import re
 import shutil
 import subprocess
-from bisect import bisect_right
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -14,24 +12,9 @@ from time import monotonic
 import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
-from .checks import normalize_code
-from .extraction import (
-    ALIASES,
-    NUMERIC_FIELDS,
-    DocumentReadError,
-    cell_columns,
-    cell_table_rows,
-    extract_totals,
-    is_table_header,
-    label,
-    read_amount,
-    review_issue,
-    statement_footer,
-    statement_rows,
-)
-from .glm_ocr import GLM_HEADER_ALIASES, GlmOcr, GlmOcrError
+from .extraction import DocumentReadError
+from .glm_ocr import GlmOcr, GlmOcrError
 from .remote_ocr import RemoteGlmOcr, ocr_batch_size
-from ..schemas.documents import ExtractionResult
 from ..utils.statement_scan import rotate_scan, scan_rotation, table_strips
 
 
@@ -137,91 +120,6 @@ def try_ocr_rows(image: bytes, scale: float, executable: str, seconds: float) ->
         return ocr_rows(image, scale, executable, seconds)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         return []
-
-
-def header_columns(words: list[Word]) -> list[tuple[str, float, float]]:
-    columns = []
-    position = 0
-    while position < len(words):
-        for end in range(min(position + 6, len(words)), position, -1):
-            field = ALIASES.get(label(" ".join(word.text for word in words[position:end])))
-            if field:
-                columns.append((field, words[position].x, words[end - 1].right))
-                position = end
-                break
-        else:
-            position += 1
-    return columns
-
-
-def word_table_rows(
-    rows: list[list[Word]], has_header: Callable[[dict[str, int | None]], bool],
-) -> Iterator[tuple[int, dict[str, str | None]]]:
-    columns: list[tuple[str, float, float]] = []
-    for row_number, words in enumerate(rows, start=1):
-        candidate = header_columns(words)
-        header: dict[str, int | None] = {}
-        for index, (field, _, _) in enumerate(candidate):
-            header[field] = None if field in header else index
-        if has_header(header):
-            columns = candidate
-        elif columns:
-            boundaries = [
-                (previous[2] + following[1]) / 2 for previous, following in zip(columns, columns[1:])
-            ]
-            cells: list[list[str]] = [[] for _ in columns]
-            for word in words:
-                index = bisect_right(boundaries, (word.x + word.right) / 2)
-                cells[index].append(word.text)
-            values: dict[str, str | None] = {}
-            for (field, _, _), cell in zip(columns, cells):
-                # Duplicate column headings make all values for that field uncertain.
-                values[field] = None if field in values else " ".join(cell)
-            yield row_number, values
-
-
-def table_rows(
-    rows: PageRows, has_header: Callable[[dict[str, int | None]], bool] = is_table_header,
-) -> Iterator[tuple[int, dict[str, object]]]:
-    if rows.cells is None:
-        yield from word_table_rows(rows.words, has_header)
-        return
-    yield from cell_table_rows(rows.cells, has_header, aliases=GLM_HEADER_ALIASES)
-
-
-def statement_header(rows: PageRows) -> list[str] | None:
-    return next((cells for cells in reversed(rows.cells or []) if is_table_header(cell_columns(cells, GLM_HEADER_ALIASES))), None)
-
-
-def statement_table_rows(rows: PageRows, prior_header: list[str] | None) -> Iterator[tuple[int, dict[str, object]]]:
-    if rows.cells is None or prior_header is None:
-        yield from table_rows(rows)
-        return
-    header_row = next((index for index, cells in enumerate(rows.cells) if is_table_header(cell_columns(cells, GLM_HEADER_ALIASES))), None)
-    yield from continuation_rows(rows.cells[:header_row], prior_header)
-    if header_row is not None:
-        yield from table_rows(rows)
-
-
-def continuation_rows(records: list[list[str]], prior_header: list[str]) -> Iterator[tuple[int, dict[str, object]]]:
-    columns = cell_columns(prior_header, GLM_HEADER_ALIASES)
-    code_column = columns.get("code")
-    if code_column is None:
-        return
-    numeric_columns = [index for key, index in columns.items() if key in NUMERIC_FIELDS and index is not None]
-    matching_rows = [(number, row) for number, row in enumerate(records, start=1) if len(row) == len(prior_header)]
-    if not any(
-        sum(read_amount(row[index]) is not None for index in numeric_columns) >= 4
-        and re.fullmatch(r"[\w./-]+", normalize_code(row[code_column])) and any(char.isalnum() for char in row[code_column])
-        for _, row in matching_rows
-    ):
-        return
-    for number, row in matching_rows:
-        values = {field: row[index] if index is not None else None for field, index in columns.items()}
-        code = normalize_code(row[code_column])
-        count = sum(read_amount(row[index]) is not None for index in numeric_columns)
-        if statement_footer(values) or (count >= 2 and (not code or re.fullmatch(r"[\w./-]+", code))):
-            yield number, values
 
 
 def normalize_image(content: bytes, extension: str) -> bytes:
@@ -426,36 +324,3 @@ def pdf_pages(
                 document.close()
     except (pdfium.PdfiumError, OSError) as error:
         raise DocumentReadError("Le PDF est illisible, chiffré ou endommagé.") from error
-
-
-def extract_statement(
-    content: bytes, extension: str, *, force_glm: bool = False,
-    preview_seconds: int | None = None,
-) -> ExtractionResult:
-    result = ExtractionResult(lines=[], issues=[])
-    footers = []
-    prior_header = None
-    for page_number, rows, used_ocr in document_pages(
-        content, extension, lambda rows: any(statement_table_rows(rows, prior_header)),
-        force_glm=force_glm, preview_seconds=preview_seconds,
-    ):
-        previous_count = len(result.lines)
-        footers.extend(statement_rows(result, statement_table_rows(rows, prior_header), {"page": page_number}))
-        if header := statement_header(rows):
-            prior_header = header
-        if used_ocr:
-            result.issues.append(review_issue(
-                f"Les valeurs lues par {used_ocr} sur cette page doivent être confirmées.",
-                {"page": page_number, "ocr": used_ocr},
-            ))
-        if rows.incomplete:
-            result.issues.append(review_issue("La lecture du tableau est partielle sur cette page.", {"page": page_number}))
-        if previous_count == len(result.lines):
-            result.issues.append(review_issue(
-                "Aucun tableau reconnu sur cette page. Vérifiez le document et complétez la saisie.",
-                {"page": page_number},
-            ))
-    if not result.lines and not result.issues:
-        result.issues.append(review_issue("Aucune ligne de décompte n’a été reconnue dans le document.", {}))
-    result.totals = extract_totals(footers)
-    return result

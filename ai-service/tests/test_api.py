@@ -7,7 +7,7 @@ from openpyxl import Workbook
 
 from app.controllers.invoices import STATEMENT_CONTROL_PATH
 from app.invoice_api import app as invoice_app
-from app.services.extraction import extract_totals
+from app.services.statement_extraction import extract_totals
 from app.main import app
 
 

@@ -11,11 +11,11 @@ from ..schemas.documents import (
     ExtractionResult, InvoiceControlResult, InvoiceExtraction, InvoiceRecord,
     MixedExtraction, StatementControlResult, StatementDocument, StatementRecord, SynthesisExtraction, SynthesisRecord,
 )
-from ..services.billing_extraction import extract_invoice
-from ..services.extraction import extract_xlsx
-from ..services.pdf_extraction import GLM_PREVIEW_SECONDS, IMAGE_FORMATS, extract_statement
-from ..services.synthesis_extraction import extract_synthesis
+from ..services.invoice_extraction import extract_invoice
+from ..services.pdf_extraction import GLM_PREVIEW_SECONDS, IMAGE_FORMATS
 from ..services.remote_ocr import ocr_batch_size
+from ..services.statement_extraction import extract_statement
+from ..services.synthesis_extraction import extract_synthesis
 from ..utils.uploads import PDF_EXTENSIONS, PDF_UPLOAD_ERRORS, LegacyUpload, PdfUpload, read_accounting_upload, read_upload
 
 
@@ -77,8 +77,6 @@ def statement_result(content: bytes, extension: str, *, strict_ocr: bool = False
             service_url, STATEMENT_CONTROL_PATH, ExtractionResult, content, extension,
             strict_ocr=strict_ocr, timeout=GLM_PREVIEW_SECONDS + 25,
         )
-    if extension == ".xlsx":
-        return extract_xlsx(content)
     return extract_statement(content, extension, force_glm=strict_ocr, preview_seconds=GLM_PREVIEW_SECONDS)
 
 

@@ -5,7 +5,7 @@ import pytest
 from openpyxl import Workbook
 
 from app.controllers.invoices import INVOICE_CONTROL_PATH
-from app.services.billing_extraction import build_invoice, extract_invoice
+from app.services.invoice_extraction import build_invoice, extract_invoice
 from app.services.glm_ocr import output_rows
 from app.services.pdf_extraction import PageRows
 
@@ -173,7 +173,7 @@ def test_invoice_recovers_the_title_printed_vertically_beside_references(monkeyp
                 ["FACTURE"], ["BAT12", "01062025"], ["TRAVAUX", "30/06/2025"],
             ]), "Tesseract"
 
-    monkeypatch.setattr("app.services.billing_extraction.document_pages", pages)
+    monkeypatch.setattr("app.services.invoice_extraction.document_pages", pages)
     result = extract_invoice(b"fixture", ".pdf")
     assert result.details.document_type == "FACTURE TRAVAUX"
     assert result.details.number == "01062025"
@@ -190,7 +190,7 @@ def test_invoice_recovery_completes_partial_page_reads_without_overwriting_value
                 ["TOTAL HT", "5001,00"], ["TVA", "1", "000,00"], ["RESTE A REGLER TTC", "6000,00"],
             ]), "Tesseract"
 
-    monkeypatch.setattr("app.services.billing_extraction.document_pages", pages)
+    monkeypatch.setattr("app.services.invoice_extraction.document_pages", pages)
     result = extract_invoice(b"fixture", ".pdf")
     assert result.details.client == "Entreprise exemple" and result.details.number == "F003"
     assert result.fields.model_dump(mode="json") == {
